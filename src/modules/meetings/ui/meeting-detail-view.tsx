@@ -11,6 +11,7 @@ import {
   FileText,
   Loader2,
   MessageSquare,
+  PhoneOff,
   RefreshCw,
   Search,
   Sparkles,
@@ -231,6 +232,7 @@ export function MeetingDetailView({
       const json = (await res.json()) as {
         recordingUrl?: string | null;
         transcriptUrl?: string | null;
+        message?: string | null;
       };
       if (json.recordingUrl || json.transcriptUrl) {
         if (json.recordingUrl) {
@@ -239,7 +241,8 @@ export function MeetingDetailView({
         router.refresh();
       } else {
         setRecordingMessage(
-          "No Stream Cloud recording found yet. To record a call, click the Record button (circle icon) in the call toolbar during a live call or enable Auto Recording in Stream Dashboard."
+          json.message ??
+            "No Stream Cloud recording found yet. Click \"Check for Recording\" again shortly if the call just ended."
         );
       }
     } catch {
@@ -374,14 +377,19 @@ export function MeetingDetailView({
         <div className="flex flex-wrap items-center gap-2">
           {(meeting.status === "processing" || meeting.status === "active") && (
             <Button
-              variant="outline"
+              variant={meeting.status === "active" ? "destructive" : "outline"}
               disabled={processingSummary}
               onClick={() => handleCompleteNow(false)}
             >
               {processingSummary ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Completing...
+                  {meeting.status === "active" ? "Ending..." : "Completing..."}
+                </>
+              ) : meeting.status === "active" ? (
+                <>
+                  <PhoneOff className="h-4 w-4" />
+                  End Meeting &amp; Summarize
                 </>
               ) : (
                 "Complete & Summarize"
@@ -410,12 +418,24 @@ export function MeetingDetailView({
             <Button asChild>
               <Link href={`/call/${meeting.id}`}>
                 <Video className="h-4 w-4" />
-                Join Video Call
+                {meeting.status === "active"
+                  ? "Rejoin Live Call"
+                  : "Join Video Call"}
               </Link>
             </Button>
           )}
         </div>
       </div>
+
+      {meeting.status === "active" && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-3">
+          <span>
+            This meeting is currently <strong>Live</strong>. You can rejoin the
+            call or click <strong>End Meeting &amp; Summarize</strong> whenever
+            you are ready to finish.
+          </span>
+        </div>
+      )}
 
       {inngestNotice && (
         <div className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">

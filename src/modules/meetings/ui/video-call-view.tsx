@@ -13,7 +13,7 @@ import {
   useCallStateHooks,
 } from "@stream-io/video-react-sdk";
 import "@stream-io/video-react-sdk/dist/css/styles.css";
-import { Bot, Loader2, Mic, MicOff, PhoneOff, Send, Volume2 } from "lucide-react";
+import { Bot, Loader2, LogOut, Mic, MicOff, PhoneOff, Send, Volume2 } from "lucide-react";
 import type { MeetingWithAgent } from "@/types/database";
 import type { AgentTurnMessage } from "@/lib/grok";
 
@@ -31,6 +31,7 @@ interface VideoCallViewProps {
   userId: string;
   userName: string;
   userAvatar?: string | null;
+  initialTurns?: RecordedTurn[];
 }
 
 const SPEECH_START_RMS = 0.022;
@@ -64,14 +65,22 @@ function getSupportedAudioMimeType(): string {
 
 function ActiveCallStage({
   meeting,
+  initialTurns,
   endingCall,
+  exitMode,
+  keepLiveOnExit,
+  onToggleKeepLive,
   onTurnsChange,
   onLeave,
 }: {
   meeting: MeetingWithAgent;
+  initialTurns?: RecordedTurn[];
   endingCall: boolean;
+  exitMode: "end" | "keepLive";
+  keepLiveOnExit: boolean;
+  onToggleKeepLive: (next: boolean) => void;
   onTurnsChange: (turns: RecordedTurn[]) => void;
-  onLeave: () => Promise<void>;
+  onLeave: (mode?: "end" | "keepLive") => Promise<void>;
 }) {
   const { useCallCallingState, useMicrophoneState } = useCallStateHooks();
   const callingState = useCallCallingState();
@@ -80,13 +89,17 @@ function ActiveCallStage({
 
   const agentName = meeting.agents?.name ?? "AI Agent";
   const callStartedAtRef = useRef<number>(Date.now());
-  const [turns, setTurns] = useState<RecordedTurn[]>([
-    {
-      role: "assistant",
-      content: `Hi! I'm ${agentName}. Ready when you are—unmute your mic or type below to start our session.`,
-      timestampSec: 0,
-    },
-  ]);
+  const [turns, setTurns] = useState<RecordedTurn[]>(() =>
+    initialTurns && initialTurns.length > 0
+      ? initialTurns
+      : [
+          {
+            role: "assistant",
+            content: `Hi! I'm ${agentName}. Ready when you are—unmute your mic or type below to start our session.`,
+            timestampSec: 0,
+          },
+        ]
+  );
   const [textInput, setTextInput] = useState("");
   const [sending, setSending] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -451,9 +464,9 @@ function ActiveCallStage({
 
   useEffect(() => {
     if (callingState === CallingState.LEFT && !endingCall) {
-      void onLeave();
+      void onLeave(keepLiveOnExit ? "keepLive" : "end");
     }
-  }, [callingState, endingCall, onLeave]);
+  }, [callingState, endingCall, keepLiveOnExit, onLeave]);
 
   if (endingCall || callingState === CallingState.LEFT) {
     return (
@@ -461,11 +474,14 @@ function ActiveCallStage({
         <Loader2 className="h-10 w-10 animate-spin text-emerald-400" />
         <div className="space-y-1">
           <h2 className="text-lg font-semibold">
-            Wrapping up {meeting.name}...
+            {exitMode === "keepLive"
+              ? `Exiting ${meeting.name}...`
+              : `Wrapping up ${meeting.name}...`}
           </h2>
           <p className="text-sm text-slate-400 max-w-md">
-            Saving your transcript and generating your AI summary &amp;
-            practice questionnaire.
+            {exitMode === "keepLive"
+              ? "Saving your conversation progress while keeping this meeting Live so you can rejoin or end it anytime."
+              : "Saving your transcript and generating your AI summary & practice questionnaire."}
           </p>
         </div>
       </div>
@@ -479,20 +495,45 @@ function ActiveCallStage({
   return (
     <div className="grid lg:grid-cols-3 gap-4 h-full">
       <div className="lg:col-span-2 flex flex-col justify-between rounded-xl border bg-slate-950 text-white p-4 min-h-[600px] gap-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Badge className="bg-emerald-600 text-white">Live Call</Badge>
             <span className="font-medium text-sm">{meeting.name}</span>
           </div>
-          <div className="flex items-center gap-3">
-            <span className="hidden sm:inline text-xs text-slate-400">
-              Connected with {agentName}
-            </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onToggleKeepLive(!keepLiveOnExit)}
+              title="Controls what happens when you hang up via call controls or close the tab"
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors cursor-pointer ${
+                keepLiveOnExit
+                  ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                  : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  keepLiveOnExit ? "bg-emerald-400" : "bg-slate-500"
+                }`}
+              />
+              {keepLiveOnExit ? "Keep live on exit: ON" : "Keep live on exit: OFF"}
+            </button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800"
+              onClick={() => void onLeave("keepLive")}
+              title="Leave this call screen while keeping the meeting Live"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Exit (Keep Live)
+            </Button>
             <Button
               type="button"
               size="sm"
               variant="destructive"
-              onClick={() => void onLeave()}
+              onClick={() => void onLeave("end")}
             >
               <PhoneOff className="h-3.5 w-3.5" />
               End &amp; Summarize
@@ -591,7 +632,9 @@ function ActiveCallStage({
         </div>
 
         <div className="pt-1 flex items-center justify-center">
-          <CallControls onLeave={onLeave} />
+          <CallControls
+            onLeave={() => onLeave(keepLiveOnExit ? "keepLive" : "end")}
+          />
         </div>
       </div>
 
@@ -707,6 +750,7 @@ export function VideoCallView({
   userId,
   userName,
   userAvatar,
+  initialTurns = [],
 }: VideoCallViewProps) {
   const router = useRouter();
   const [client, setClient] = useState<StreamVideoClient | null>(null);
@@ -716,9 +760,18 @@ export function VideoCallView({
   const [joined, setJoined] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [endingCall, setEndingCall] = useState(false);
+  const [exitMode, setExitMode] = useState<"end" | "keepLive">("end");
+  const [keepLiveOnExit, setKeepLiveOnExit] = useState(
+    meeting.status === "active"
+  );
   const [error, setError] = useState<string | null>(null);
   const leftRef = useRef(false);
-  const recordedTurnsRef = useRef<RecordedTurn[]>([]);
+  const recordedTurnsRef = useRef<RecordedTurn[]>(initialTurns);
+  const keepLiveRef = useRef(keepLiveOnExit);
+
+  useEffect(() => {
+    keepLiveRef.current = keepLiveOnExit;
+  }, [keepLiveOnExit]);
 
   const handleTurnsChange = useCallback((nextTurns: RecordedTurn[]) => {
     recordedTurnsRef.current = nextTurns;
@@ -740,7 +793,11 @@ export function VideoCallView({
     setError(null);
 
     try {
-      const tokenRes = await fetch("/api/stream/token", { method: "POST" });
+      const tokenRes = await fetch("/api/stream/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ meetingId: meeting.id }),
+      });
       if (!tokenRes.ok) {
         const errJson = (await tokenRes.json()) as { error?: string };
         throw new Error(errJson.error ?? "Unable to fetch Stream token.");
@@ -761,6 +818,11 @@ export function VideoCallView({
       const videoCall = videoClient.call("default", meeting.id);
       await videoCall.join({ create: true });
 
+      // Ensure Stream starts recording even if camera is toggled off or call defaulted to "available"
+      if (!videoCall.state.recording) {
+        void videoCall.startRecording().catch(() => {});
+      }
+
       await updateMeetingStatus(meeting.id, "active");
 
       setClient(videoClient);
@@ -773,42 +835,60 @@ export function VideoCallView({
     }
   }
 
-  const handleLeaveCall = useCallback(async () => {
-    if (leftRef.current) return;
-    leftRef.current = true;
-    setEndingCall(true);
-    try {
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
+  const handleLeaveCall = useCallback(
+    async (explicitMode?: "end" | "keepLive") => {
+      if (leftRef.current) return;
+      leftRef.current = true;
+      const mode = explicitMode ?? (keepLiveRef.current ? "keepLive" : "end");
+      setExitMode(mode);
+      setEndingCall(true);
+      try {
+        if (typeof window !== "undefined" && "speechSynthesis" in window) {
+          window.speechSynthesis.cancel();
+        }
+
+        // Tear down Stream call cleanly (leave keeps room open; endCall terminates it)
+        await Promise.race([
+          (async () => {
+            if (call && call.state.callingState !== CallingState.LEFT) {
+              if (mode === "keepLive") {
+                await call.leave().catch(() => {});
+              } else {
+                await call.endCall().catch(() => call.leave().catch(() => {}));
+              }
+            }
+            await client?.disconnectUser().catch(() => {});
+          })(),
+          new Promise((resolve) => setTimeout(resolve, 2000)),
+        ]);
+
+        const res = await fetch(`/api/meetings/${meeting.id}/complete`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            turns: recordedTurnsRef.current,
+            keepLive: mode === "keepLive",
+          }),
+        });
+
+        if (!res.ok) {
+          await updateMeetingStatus(
+            meeting.id,
+            mode === "keepLive" ? "active" : "completed"
+          );
+        }
+      } catch {
+        await updateMeetingStatus(
+          meeting.id,
+          mode === "keepLive" ? "active" : "completed"
+        ).catch(() => {});
+      } finally {
+        router.push(`/meetings/${meeting.id}`);
+        router.refresh();
       }
-
-      // Tear down Stream call with a short timeout so WebRTC never blocks completion
-      await Promise.race([
-        (async () => {
-          if (call && call.state.callingState !== CallingState.LEFT) {
-            await call.endCall().catch(() => call.leave().catch(() => {}));
-          }
-          await client?.disconnectUser().catch(() => {});
-        })(),
-        new Promise((resolve) => setTimeout(resolve, 2000)),
-      ]);
-
-      const res = await fetch(`/api/meetings/${meeting.id}/complete`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ turns: recordedTurnsRef.current }),
-      });
-
-      if (!res.ok) {
-        await updateMeetingStatus(meeting.id, "completed");
-      }
-    } catch {
-      await updateMeetingStatus(meeting.id, "completed").catch(() => {});
-    } finally {
-      router.push(`/meetings/${meeting.id}`);
-      router.refresh();
-    }
-  }, [call, client, meeting.id, router]);
+    },
+    [call, client, meeting.id, router]
+  );
 
   useEffect(() => {
     if (!joined) return;
@@ -820,7 +900,10 @@ export function VideoCallView({
         void fetch(`/api/meetings/${meeting.id}/complete`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ turns: recordedTurnsRef.current }),
+          body: JSON.stringify({
+            turns: recordedTurnsRef.current,
+            keepLive: keepLiveRef.current,
+          }),
           keepalive: true,
         });
       } catch {
@@ -872,6 +955,25 @@ export function VideoCallView({
               </p>
             </div>
 
+            <label className="flex items-start gap-3 rounded-lg bg-slate-950/60 border border-slate-800 p-3 text-xs text-slate-300 cursor-pointer hover:border-emerald-500/40 transition-colors">
+              <input
+                type="checkbox"
+                checked={keepLiveOnExit}
+                onChange={(e) => setKeepLiveOnExit(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-emerald-500 rounded cursor-pointer"
+              />
+              <span className="space-y-0.5">
+                <span className="block font-medium text-slate-100">
+                  Keep meeting live after exiting
+                </span>
+                <span className="block text-slate-400">
+                  Leaving or closing the call saves progress and keeps it Live
+                  until you explicitly click End Meeting (inside or outside the
+                  call).
+                </span>
+              </span>
+            </label>
+
             {error && (
               <div className="rounded-md bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-300">
                 {error}
@@ -910,7 +1012,11 @@ export function VideoCallView({
           <StreamCall call={call}>
             <ActiveCallStage
               meeting={meeting}
+              initialTurns={initialTurns}
               endingCall={endingCall}
+              exitMode={exitMode}
+              keepLiveOnExit={keepLiveOnExit}
+              onToggleKeepLive={setKeepLiveOnExit}
               onTurnsChange={handleTurnsChange}
               onLeave={handleLeaveCall}
             />

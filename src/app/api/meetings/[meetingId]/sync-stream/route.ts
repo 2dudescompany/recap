@@ -45,8 +45,21 @@ export async function POST(
       .eq("user_id", user.id);
   }
 
+  const finalRecordingUrl =
+    artifacts.recordingUrl ?? meeting.recording_url ?? null;
+
+  let message: string | null = null;
+  if (!finalRecordingUrl) {
+    message =
+      artifacts.recordingMode && artifacts.recordingMode !== "auto-on"
+        ? `No Stream recording exists for this past call (recording mode on Stream was "${artifacts.recordingMode}" instead of "auto-on"). New calls automatically enable recording even when your camera is off.`
+        : "Stream is still processing the recording or no recording was captured. Click \"Check for Recording\" again in 15–30 seconds.";
+  }
+
   return NextResponse.json({
-    recordingUrl: artifacts.recordingUrl ?? meeting.recording_url ?? null,
+    recordingUrl: finalRecordingUrl,
     transcriptUrl: meeting.transcript_url ?? artifacts.transcriptUrl ?? null,
+    recordingMode: artifacts.recordingMode,
+    message,
   });
 }

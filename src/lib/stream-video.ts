@@ -14,7 +14,7 @@ export function getStreamVideoClient(): StreamClient {
     }
 
     streamVideoClient = new StreamClient(apiKey, secretKey, {
-      timeout: 5000,
+      timeout: 10000,
     });
   }
 
@@ -66,6 +66,7 @@ export async function createStreamVideoCall(params: {
           recording: {
             mode: "auto-on",
             quality: "1080p",
+            audio_only: false,
           },
         },
       },
@@ -78,17 +79,83 @@ export async function createStreamVideoCall(params: {
           settings_override: {
             recording: {
               mode: "auto-on",
+              quality: "1080p",
+              audio_only: false,
             },
           },
         },
       });
     } catch {
-      // Fallback without recording/transcription overrides if not enabled on plan
-      await call.getOrCreate({ data: baseData });
+      try {
+        await call.getOrCreate({
+          data: {
+            ...baseData,
+            settings_override: {
+              recording: {
+                mode: "auto-on",
+              },
+            },
+          },
+        });
+      } catch {
+        // Fallback without overrides only if plan rejects overrides
+        await call.getOrCreate({ data: baseData });
+      }
     }
   }
 
   return call;
+}
+
+/**
+ * Ensures recording mode is `auto-on` before joining a call (prevents fallback
+ * `mode: "available"` sessions from skipping recording, even with camera off).
+ */
+export async function ensureStreamCallAutoRecording(meetingId: string) {
+  if (
+    !process.env.NEXT_PUBLIC_STREAM_VIDEO_API_KEY?.trim() ||
+    !process.env.STREAM_VIDEO_SECRET_KEY?.trim()
+  ) {
+    return;
+  }
+
+  try {
+    const client = getStreamVideoClient();
+    const call = client.video.call("default", meetingId);
+    await call.update({
+      settings_override: {
+        recording: {
+          mode: "auto-on",
+          quality: "1080p",
+          audio_only: false,
+        },
+      },
+    });
+  } catch {
+    // Best-effort safeguard before client join
+  }
+}
+
+/**
+ * Ends an active Stream Video session from the server so recordings finalize
+ * even when ended outside the call screen.
+ */
+export async function endStreamCall(meetingId: string) {
+  if (
+    !process.env.NEXT_PUBLIC_STREAM_VIDEO_API_KEY?.trim() ||
+    !process.env.STREAM_VIDEO_SECRET_KEY?.trim()
+  ) {
+    return;
+  }
+
+  try {
+    const client = getStreamVideoClient();
+    const call = client.video.call("default", meetingId);
+    await call.stopRecording().catch(() => {});
+    await call.end().catch(() => {});
+  } catch {
+    // Call may already be ended
+  }
 }
 
 export function generateStreamVideoToken(userId: string): string {
@@ -109,31 +176,42 @@ export function generateStreamVideoToken(userId: string): string {
 export async function fetchStreamCallArtifacts(meetingId: string): Promise<{
   recordingUrl: string | null;
   transcriptUrl: string | null;
+  recordingMode: string | null;
 }> {
   if (
     !process.env.NEXT_PUBLIC_STREAM_VIDEO_API_KEY?.trim() ||
     !process.env.STREAM_VIDEO_SECRET_KEY?.trim()
   ) {
-    return { recordingUrl: null, transcriptUrl: null };
+    return { recordingUrl: null, transcriptUrl: null, recordingMode: null };
   }
 
   try {
     const client = getStreamVideoClient();
     const call = client.video.call("default", meetingId);
 
-    const [recordingsRes, transcriptionsRes] = await Promise.allSettled([
+    const [recordingsRes, transcriptionsRes, callRes] = await Promise.allSettled([
       call.listRecordings(),
       call.listTranscriptions(),
+      call.get(),
     ]);
 
     const recordings =
       recordingsRes.status === "fulfilled"
-        ? recordingsRes.value.recordings ?? []
+        ? [...(recordingsRes.value.recordings ?? [])].sort((a, b) =>
+            String(a.end_time ?? a.start_time ?? "").localeCompare(
+              String(b.end_time ?? b.start_time ?? "")
+            )
+          )
         : [];
     const transcriptions =
       transcriptionsRes.status === "fulfilled"
         ? transcriptionsRes.value.transcriptions ?? []
         : [];
+
+    const recordingMode =
+      callRes.status === "fulfilled"
+        ? (callRes.value.call?.settings?.recording?.mode ?? null)
+        : null;
 
     const latestRecording = recordings[recordings.length - 1];
     const latestTranscription = transcriptions[transcriptions.length - 1];
@@ -141,8 +219,9 @@ export async function fetchStreamCallArtifacts(meetingId: string): Promise<{
     return {
       recordingUrl: latestRecording?.url ?? null,
       transcriptUrl: latestTranscription?.url ?? null,
+      recordingMode,
     };
   } catch {
-    return { recordingUrl: null, transcriptUrl: null };
+    return { recordingUrl: null, transcriptUrl: null, recordingMode: null };
   }
 }

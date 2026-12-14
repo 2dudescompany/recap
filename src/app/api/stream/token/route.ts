@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/utils/supabase/server";
-import { generateStreamVideoToken } from "@/lib/stream-video";
+import {
+  ensureStreamCallAutoRecording,
+  generateStreamVideoToken,
+} from "@/lib/stream-video";
 import {
   ensureMeetingFollowUpChannel,
   generateStreamChatToken,
@@ -34,6 +37,8 @@ export async function POST(request: NextRequest) {
         .maybeSingle();
 
       if (meeting) {
+        await ensureStreamCallAutoRecording(meeting.id);
+
         const agent = Array.isArray(meeting.agents)
           ? meeting.agents[0]
           : meeting.agents;

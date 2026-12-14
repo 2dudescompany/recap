@@ -1,7 +1,8 @@
+import { revalidatePath } from "next/cache";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/utils/supabase/server";
 import type { AgentTurnMessage } from "@/lib/grok";
-import { fetchStreamCallArtifacts } from "@/lib/stream-video";
+import { endStreamCall, fetchStreamCallArtifacts } from "@/lib/stream-video";
 import type { TranscriptItem } from "@/types/database";
 import {
   encodeTranscriptDataUrl,
@@ -18,6 +19,7 @@ import {
 interface CompleteMeetingBody {
   turns?: Array<AgentTurnMessage & { timestampSec?: number }>;
   regenerateSummary?: boolean;
+  keepLive?: boolean;
 }
 
 export async function POST(
@@ -77,6 +79,10 @@ export async function POST(
     : [];
   const hasIncomingUserTurn = incomingTurns.some((t) => t.role === "user");
 
+  if (!body.keepLive) {
+    await endStreamCall(meetingId);
+  }
+
   const streamArtifacts = await fetchStreamCallArtifacts(meetingId);
 
   let transcriptItems: TranscriptItem[] = [];
@@ -97,6 +103,38 @@ export async function POST(
     transcriptUrl = encodeTranscriptDataUrl(transcriptItems);
   } else if (transcriptUrl) {
     transcriptItems = await fetchTranscriptItems(transcriptUrl);
+  }
+
+  // Exiting without ending: persist recorded turns so far and keep meeting live (`active`)
+  if (body.keepLive) {
+    const { error: pauseError } = await supabase
+      .from("meetings")
+      .update({
+        status: "active",
+        started_at: meeting.started_at ?? new Date().toISOString(),
+        ended_at: null,
+        transcript_url: transcriptUrl,
+        recording_url: recordingUrl,
+      })
+      .eq("id", meetingId)
+      .eq("user_id", user.id);
+
+    if (pauseError) {
+      return NextResponse.json(
+        { error: pauseError.message },
+        { status: 500 }
+      );
+    }
+
+    revalidatePath("/meetings");
+    revalidatePath(`/meetings/${meetingId}`);
+    revalidatePath("/", "layout");
+
+    return NextResponse.json({
+      status: "active",
+      keptLive: true,
+      transcriptCount: transcriptItems.length,
+    });
   }
 
   const transcriptText = formatTranscriptForPrompt(
@@ -168,6 +206,10 @@ export async function POST(
       { status: 500 }
     );
   }
+
+  revalidatePath("/meetings");
+  revalidatePath(`/meetings/${meetingId}`);
+  revalidatePath("/", "layout");
 
   return NextResponse.json({
     status: "completed",

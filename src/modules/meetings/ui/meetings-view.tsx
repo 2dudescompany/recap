@@ -9,6 +9,7 @@ import {
   Clock,
   CornerDownRight,
   Loader2,
+  PhoneOff,
   Plus,
   Search,
   Trash2,
@@ -84,6 +85,8 @@ export function MeetingsView({
   const router = useRouter();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [endingId, setEndingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [agentFilter, setAgentFilter] = useState<string>("all");
@@ -111,6 +114,28 @@ export function MeetingsView({
     router.refresh();
   }
 
+  async function handleEndMeeting(meetingId: string) {
+    setEndingId(meetingId);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/meetings/${meetingId}/complete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ regenerateSummary: false }),
+      });
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        setActionError(json.error ?? "Unable to end meeting.");
+        return;
+      }
+      router.refresh();
+    } catch {
+      setActionError("Network error while ending meeting.");
+    } finally {
+      setEndingId(null);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -133,6 +158,12 @@ export function MeetingsView({
           </Button>
         </div>
       </div>
+
+      {actionError && (
+        <div className="rounded-xl bg-destructive/10 border border-destructive/25 px-3.5 py-2.5 text-sm text-destructive">
+          {actionError}
+        </div>
+      )}
 
       {meetings.length > 0 && (
         <div className="flex flex-wrap items-center gap-3">
@@ -269,8 +300,32 @@ export function MeetingsView({
                       <Button asChild size="sm">
                         <Link href={`/call/${meeting.id}`}>
                           <Video className="h-3.5 w-3.5" />
-                          Join Call
+                          {meeting.status === "active"
+                            ? "Rejoin Call"
+                            : "Join Call"}
                         </Link>
+                      </Button>
+                    )}
+                    {meeting.status === "active" && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="destructive"
+                        disabled={endingId === meeting.id}
+                        onClick={() => handleEndMeeting(meeting.id)}
+                        title="Explicitly end this live meeting and generate recap"
+                      >
+                        {endingId === meeting.id ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            Ending...
+                          </>
+                        ) : (
+                          <>
+                            <PhoneOff className="h-3.5 w-3.5" />
+                            End Meeting
+                          </>
+                        )}
                       </Button>
                     )}
                     <Button asChild variant="outline" size="sm">

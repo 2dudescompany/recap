@@ -1,6 +1,6 @@
 import { notFound, redirect } from "next/navigation";
-import { createClient } from "@/utils/supabase/server";
-import { getMeetingById } from "@/modules/meetings/actions";
+import { getCachedProfile, getCachedUser } from "@/lib/request-cache";
+import { getMeetingById, getMeetingTranscript } from "@/modules/meetings/actions";
 import { VideoCallView } from "@/modules/meetings/ui/video-call-view";
 
 export default async function CallPage({
@@ -10,22 +10,16 @@ export default async function CallPage({
 }) {
   const { meetingId } = await params;
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await getCachedUser();
 
   if (!user) {
     redirect("/login");
   }
 
-  const [meeting, { data: profile }] = await Promise.all([
+  const [meeting, initialTranscript, profile] = await Promise.all([
     getMeetingById(meetingId),
-    supabase
-      .from("profiles")
-      .select("full_name, email, avatar_url")
-      .eq("id", user.id)
-      .maybeSingle(),
+    getMeetingTranscript(meetingId),
+    getCachedProfile(user.id),
   ]);
 
   if (!meeting) {
@@ -43,12 +37,23 @@ export default async function CallPage({
       (user.user_metadata?.picture as string | undefined) ||
       null;
 
+  const initialTurns = initialTranscript
+    .filter((item) => Boolean(item.text?.trim()))
+    .map((item) => ({
+      role: (item.speaker_role === "agent" ? "assistant" : "user") as
+        | "assistant"
+        | "user",
+      content: item.text,
+      timestampSec: item.start_ts,
+    }));
+
   return (
     <VideoCallView
       meeting={meeting}
       userId={user.id}
       userName={userName}
       userAvatar={userAvatar}
+      initialTurns={initialTurns}
     />
   );
 }

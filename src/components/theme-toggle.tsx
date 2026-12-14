@@ -12,9 +12,9 @@ const OPTIONS: {
   label: string;
   Icon: typeof Sun;
 }[] = [
-  { value: "auto", label: "Auto", Icon: Clock },
-  { value: "day", label: "Day", Icon: Sun },
-  { value: "night", label: "Night", Icon: Moon },
+  { value: "auto", label: "Auto (Local Time)", Icon: Clock },
+  { value: "day", label: "Day Mode", Icon: Sun },
+  { value: "night", label: "Night Mode", Icon: Moon },
 ];
 
 export function ThemeToggle({ className }: { className?: string }) {
@@ -31,7 +31,7 @@ export function ThemeToggle({ className }: { className?: string }) {
       aria-label="Theme mode"
       title={statusHint}
       className={cn(
-        "inline-flex items-center rounded-full border border-white/50 dark:border-white/15 bg-white/60 dark:bg-white/5 backdrop-blur-md p-0.5 shadow-xs",
+        "inline-flex items-center gap-0.5 rounded-full border border-white/70 dark:border-white/15 bg-white/55 dark:bg-white/[0.06] backdrop-blur-md p-0.5 shadow-xs",
         className
       )}
     >
@@ -42,16 +42,17 @@ export function ThemeToggle({ className }: { className?: string }) {
             key={value}
             type="button"
             onClick={() => setPreference(value)}
+            aria-label={label}
             aria-pressed={active}
+            title={value === "auto" ? statusHint : label}
             className={cn(
-              "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-all cursor-pointer",
+              "inline-flex h-6 w-6 items-center justify-center rounded-full transition-all cursor-pointer",
               active
                 ? "bg-primary text-primary-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/10"
             )}
           >
-            <Icon className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{label}</span>
+            <Icon className="h-3 w-3" />
           </button>
         );
       })}
