@@ -5,11 +5,9 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { loginWithEmail } from "@/modules/auth/actions";
-import { OAuthButtons } from "@/modules/auth/ui/oauth-buttons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Separator } from "@/components/ui/separator";
 
 function formatCallbackError(rawError: string | null): string | null {
   if (!rawError) return null;
@@ -27,9 +25,6 @@ function LoginContent() {
   const [error, setError] = useState<string | null>(initialError);
   const [showPassword, setShowPassword] = useState(false);
   const [pending, setPending] = useState(false);
-  const [oauthPending, setOauthPending] = useState(false);
-
-  const isBusy = pending || oauthPending;
 
   async function handleSubmit(formData: FormData) {
     setError(null);
@@ -63,7 +58,7 @@ function LoginContent() {
       <div className="space-y-1">
         <h1 className="text-2xl font-bold tracking-tight">Welcome back</h1>
         <p className="text-sm text-muted-foreground">
-          Sign in to your Recap AI workspace
+          Enter your email and password to sign in to Recap AI
         </p>
       </div>
 
@@ -72,21 +67,6 @@ function LoginContent() {
           {error}
         </div>
       )}
-
-      <OAuthButtons
-        mode="login"
-        nextPath={nextPath}
-        disabled={pending}
-        onError={setError}
-        onPendingChange={setOauthPending}
-      />
-
-      <div className="relative flex items-center justify-center">
-        <Separator />
-        <span className="absolute bg-card px-2.5 text-xs uppercase tracking-wider text-muted-foreground">
-          or sign in with email
-        </span>
-      </div>
 
       <form action={handleSubmit} className="space-y-4">
         {nextPath && <input type="hidden" name="next" value={nextPath} />}
@@ -99,7 +79,7 @@ function LoginContent() {
             placeholder="you@example.com"
             autoComplete="email"
             required
-            disabled={isBusy}
+            disabled={pending}
           />
         </div>
         <div className="space-y-2">
@@ -112,7 +92,7 @@ function LoginContent() {
               placeholder="••••••••"
               autoComplete="current-password"
               required
-              disabled={isBusy}
+              disabled={pending}
               className="pr-10"
             />
             <button
@@ -129,7 +109,7 @@ function LoginContent() {
             </button>
           </div>
         </div>
-        <Button type="submit" size="lg" className="w-full" disabled={isBusy}>
+        <Button type="submit" size="lg" className="w-full" disabled={pending}>
           {pending ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />

@@ -3,16 +3,14 @@
 import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Eye, EyeOff, Loader2, Mail, MailCheck } from "lucide-react";
+import { Eye, EyeOff, Loader2, MailCheck } from "lucide-react";
 import {
   resendConfirmationEmail,
   signupWithEmail,
 } from "@/modules/auth/actions";
-import { OAuthButtons } from "@/modules/auth/ui/oauth-buttons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Separator } from "@/components/ui/separator";
 
 function SignupContent() {
   const searchParams = useSearchParams();
@@ -20,18 +18,14 @@ function SignupContent() {
   const initialError = searchParams.get("error");
 
   const [error, setError] = useState<string | null>(initialError);
-  const [showEmailForm, setShowEmailForm] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [pending, setPending] = useState(false);
-  const [oauthPending, setOauthPending] = useState(false);
 
   const [confirmationEmail, setConfirmationEmail] = useState<string | null>(
     null
   );
   const [resendStatus, setResendStatus] = useState<string | null>(null);
   const [resending, setResending] = useState(false);
-
-  const isBusy = pending || oauthPending;
 
   async function handleSubmit(formData: FormData) {
     setError(null);
@@ -138,7 +132,7 @@ function SignupContent() {
               setError(null);
             }}
           >
-            Use a different sign-up option
+            Use a different email
           </Button>
         </div>
 
@@ -160,7 +154,7 @@ function SignupContent() {
       <div className="space-y-1">
         <h1 className="text-2xl font-bold tracking-tight">Create an account</h1>
         <p className="text-sm text-muted-foreground">
-          Start talking with your custom AI agents
+          Enter your email to get started with Recap AI
         </p>
       </div>
 
@@ -170,107 +164,75 @@ function SignupContent() {
         </div>
       )}
 
-      <OAuthButtons
-        mode="signup"
-        nextPath={nextPath}
-        disabled={pending}
-        onError={setError}
-        onPendingChange={setOauthPending}
-      />
-
-      <div className="relative flex items-center justify-center">
-        <Separator />
-        <span className="absolute bg-card px-2.5 text-xs uppercase tracking-wider text-muted-foreground">
-          or
-        </span>
-      </div>
-
-      {!showEmailForm ? (
-        <Button
-          type="button"
-          variant="secondary"
-          size="lg"
-          className="w-full justify-center gap-2.5 font-medium"
-          disabled={isBusy}
-          onClick={() => {
-            setError(null);
-            setShowEmailForm(true);
-          }}
-        >
-          <Mail className="h-4 w-4" />
-          <span>Sign up with email</span>
-        </Button>
-      ) : (
-        <form action={handleSubmit} className="space-y-4">
-          {nextPath && <input type="hidden" name="next" value={nextPath} />}
-          <div className="space-y-2">
-            <Label htmlFor="fullName">
-              Full name{" "}
-              <span className="text-xs font-normal text-muted-foreground">
-                (optional)
-              </span>
-            </Label>
+      <form action={handleSubmit} className="space-y-4">
+        {nextPath && <input type="hidden" name="next" value={nextPath} />}
+        <div className="space-y-2">
+          <Label htmlFor="fullName">
+            Full name{" "}
+            <span className="text-xs font-normal text-muted-foreground">
+              (optional)
+            </span>
+          </Label>
+          <Input
+            id="fullName"
+            name="fullName"
+            type="text"
+            placeholder="Alex Rivera"
+            autoComplete="name"
+            disabled={pending}
+          />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="email">Email</Label>
+          <Input
+            id="email"
+            name="email"
+            type="email"
+            placeholder="you@example.com"
+            autoComplete="email"
+            required
+            disabled={pending}
+          />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="password">Password</Label>
+          <div className="relative">
             <Input
-              id="fullName"
-              name="fullName"
-              type="text"
-              placeholder="Alex Rivera"
-              autoComplete="name"
-              disabled={isBusy}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="email">Email</Label>
-            <Input
-              id="email"
-              name="email"
-              type="email"
-              placeholder="you@example.com"
-              autoComplete="email"
+              id="password"
+              name="password"
+              type={showPassword ? "text" : "password"}
+              placeholder="Minimum 6 characters"
+              autoComplete="new-password"
+              minLength={6}
               required
-              disabled={isBusy}
+              disabled={pending}
+              className="pr-10"
             />
+            <button
+              type="button"
+              aria-label={showPassword ? "Hide password" : "Show password"}
+              onClick={() => setShowPassword((prev) => !prev)}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            >
+              {showPassword ? (
+                <EyeOff className="h-4 w-4" />
+              ) : (
+                <Eye className="h-4 w-4" />
+              )}
+            </button>
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="password">Password</Label>
-            <div className="relative">
-              <Input
-                id="password"
-                name="password"
-                type={showPassword ? "text" : "password"}
-                placeholder="Minimum 6 characters"
-                autoComplete="new-password"
-                minLength={6}
-                required
-                disabled={isBusy}
-                className="pr-10"
-              />
-              <button
-                type="button"
-                aria-label={showPassword ? "Hide password" : "Show password"}
-                onClick={() => setShowPassword((prev) => !prev)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-              >
-                {showPassword ? (
-                  <EyeOff className="h-4 w-4" />
-                ) : (
-                  <Eye className="h-4 w-4" />
-                )}
-              </button>
-            </div>
-          </div>
-          <Button type="submit" size="lg" className="w-full" disabled={isBusy}>
-            {pending ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Creating account...</span>
-              </>
-            ) : (
-              "Create account with email"
-            )}
-          </Button>
-        </form>
-      )}
+        </div>
+        <Button type="submit" size="lg" className="w-full" disabled={pending}>
+          {pending ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span>Creating account...</span>
+            </>
+          ) : (
+            "Create account with email"
+          )}
+        </Button>
+      </form>
 
       <p className="text-center text-sm text-muted-foreground">
         Already have an account?{" "}
