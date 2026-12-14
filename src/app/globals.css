@@ -1,0 +1,106 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+:root {
+  --radius: 0.75rem;
+  --background: oklch(0.968 0.012 225);
+  --foreground: oklch(0.16 0.018 256);
+  --card: rgba(255, 255, 255, 0.46);
+  --card-foreground: oklch(0.16 0.018 256);
+  --popover: rgba(255, 255, 255, 0.78);
+  --popover-foreground: oklch(0.16 0.018 256);
+  --primary: oklch(0.495 0.165 154.4);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: rgba(255, 255, 255, 0.56);
+  --secondary-foreground: oklch(0.205 0.015 256.8);
+  --muted: rgba(241, 247, 252, 0.52);
+  --muted-foreground: oklch(0.44 0.022 252);
+  --accent: rgba(16, 185, 129, 0.15);
+  --accent-foreground: oklch(0.24 0.06 160);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: rgba(15, 23, 42, 0.09);
+  --input: rgba(15, 23, 42, 0.12);
+  --ring: oklch(0.495 0.165 154.4);
+}
+
+.dark {
+  --background: oklch(0.085 0.018 255);
+  --foreground: oklch(0.97 0.004 247.8);
+  --card: rgba(17, 25, 40, 0.36);
+  --card-foreground: oklch(0.97 0.004 247.8);
+  --popover: rgba(15, 23, 42, 0.72);
+  --popover-foreground: oklch(0.97 0.004 247.8);
+  --primary: oklch(0.66 0.18 156);
+  --primary-foreground: oklch(0.1 0.016 255);
+  --secondary: rgba(255, 255, 255, 0.08);
+  --secondary-foreground: oklch(0.97 0.004 247.8);
+  --muted: rgba(255, 255, 255, 0.06);
+  --muted-foreground: oklch(0.75 0.015 252);
+  --accent: rgba(16, 185, 129, 0.2);
+  --accent-foreground: oklch(0.95 0.02 156);
+  --destructive: oklch(0.65 0.22 25.3);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: rgba(255, 255, 255, 0.14);
+  --input: rgba(255, 255, 255, 0.16);
+  --ring: oklch(0.66 0.18 156);
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground antialiased transition-colors duration-300;
+    background-image:
+      radial-gradient(at 10% 10%, rgba(16, 185, 129, 0.22) 0px, transparent 46%),
+      radial-gradient(at 88% 12%, rgba(56, 189, 248, 0.24) 0px, transparent 46%),
+      radial-gradient(at 20% 88%, rgba(167, 139, 250, 0.16) 0px, transparent 48%),
+      radial-gradient(at 84% 86%, rgba(45, 212, 191, 0.18) 0px, transparent 46%),
+      linear-gradient(to right, rgba(15, 23, 42, 0.032) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(15, 23, 42, 0.032) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 100% 100%, 100% 100%, 48px 48px, 48px 48px;
+    background-attachment: fixed;
+  }
+  .dark body {
+    background-image:
+      radial-gradient(at 12% 12%, rgba(16, 185, 129, 0.26) 0px, transparent 46%),
+      radial-gradient(at 86% 14%, rgba(56, 189, 248, 0.22) 0px, transparent 44%),
+      radial-gradient(at 52% 90%, rgba(139, 92, 246, 0.18) 0px, transparent 48%),
+      linear-gradient(to right, rgba(255, 255, 255, 0.028) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.028) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 100% 100%, 48px 48px, 48px 48px;
+  }
+}
+
+.glass-panel {
+  @apply backdrop-blur-2xl backdrop-saturate-150 bg-card border border-white/80 dark:border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_10px_36px_rgba(15,23,42,0.07)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_12px_40px_rgba(0,0,0,0.5)];
+}

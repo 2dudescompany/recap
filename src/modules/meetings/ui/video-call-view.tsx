@@ -1,0 +1,922 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import {
+  CallControls,
+  CallingState,
+  SpeakerLayout,
+  StreamCall,
+  StreamTheme,
+  StreamVideo,
+  StreamVideoClient,
+  useCallStateHooks,
+} from "@stream-io/video-react-sdk";
+import "@stream-io/video-react-sdk/dist/css/styles.css";
+import { Bot, Loader2, Mic, MicOff, PhoneOff, Send, Volume2 } from "lucide-react";
+import type { MeetingWithAgent } from "@/types/database";
+import type { AgentTurnMessage } from "@/lib/grok";
+
+type RecordedTurn = AgentTurnMessage & { timestampSec?: number };
+import { updateMeetingStatus } from "@/modules/meetings/actions";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { GeneratedAvatar } from "@/components/generated-avatar";
+import { UserAvatar } from "@/components/user-avatar";
+
+interface VideoCallViewProps {
+  meeting: MeetingWithAgent;
+  userId: string;
+  userName: string;
+  userAvatar?: string | null;
+}
+
+const SPEECH_START_RMS = 0.022;
+const SPEECH_CONTINUE_RMS = 0.016;
+const SILENCE_TIMEOUT_MS = 1100;
+const MIN_SPEECH_DURATION_MS = 450;
+const MAX_SPEECH_DURATION_MS = 15000;
+const MIN_AUDIO_BYTES = 1500;
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const buffer = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function getSupportedAudioMimeType(): string {
+  if (typeof MediaRecorder === "undefined") return "";
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/mp4",
+    "audio/ogg;codecs=opus",
+  ];
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) ?? "";
+}
+
+function ActiveCallStage({
+  meeting,
+  endingCall,
+  onTurnsChange,
+  onLeave,
+}: {
+  meeting: MeetingWithAgent;
+  endingCall: boolean;
+  onTurnsChange: (turns: RecordedTurn[]) => void;
+  onLeave: () => Promise<void>;
+}) {
+  const { useCallCallingState, useMicrophoneState } = useCallStateHooks();
+  const callingState = useCallCallingState();
+  const { isEnabled: isMicEnabled, mediaStream: micMediaStream } =
+    useMicrophoneState();
+
+  const agentName = meeting.agents?.name ?? "AI Agent";
+  const callStartedAtRef = useRef<number>(Date.now());
+  const [turns, setTurns] = useState<RecordedTurn[]>([
+    {
+      role: "assistant",
+      content: `Hi! I'm ${agentName}. Ready when you are—unmute your mic or type below to start our session.`,
+      timestampSec: 0,
+    },
+  ]);
+  const [textInput, setTextInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [hearingVoice, setHearingVoice] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [voiceAutoListen, setVoiceAutoListen] = useState(true);
+  const [speakReplies, setSpeakReplies] = useState(true);
+
+  const turnsRef = useRef<RecordedTurn[]>(turns);
+  const sendingRef = useRef(false);
+  const isSpeakingRef = useRef(false);
+  const speakRepliesRef = useRef(speakReplies);
+  const voiceAutoListenRef = useRef(voiceAutoListen);
+
+  useEffect(() => {
+    turnsRef.current = turns;
+    onTurnsChange(turns);
+  }, [turns, onTurnsChange]);
+
+  useEffect(() => {
+    speakRepliesRef.current = speakReplies;
+  }, [speakReplies]);
+
+  useEffect(() => {
+    voiceAutoListenRef.current = voiceAutoListen;
+  }, [voiceAutoListen]);
+
+  const speakText = useCallback((reply: string) => {
+    if (
+      !speakRepliesRef.current ||
+      typeof window === "undefined" ||
+      !("speechSynthesis" in window)
+    ) {
+      return;
+    }
+
+    const cleanForSpeech = reply.replace(/[*_`#]+/g, "").trim();
+    if (!cleanForSpeech) return;
+
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(cleanForSpeech);
+    utterance.onstart = () => {
+      isSpeakingRef.current = true;
+      setIsSpeaking(true);
+    };
+    utterance.onend = () => {
+      isSpeakingRef.current = false;
+      setIsSpeaking(false);
+    };
+    utterance.onerror = () => {
+      isSpeakingRef.current = false;
+      setIsSpeaking(false);
+    };
+    window.speechSynthesis.speak(utterance);
+  }, []);
+
+  const sendTextTurn = useCallback(
+    async (message: string) => {
+      if (!message.trim() || sendingRef.current) return;
+      const clean = message.trim();
+      const historySnapshot = turnsRef.current;
+      const elapsedSec = Math.round(
+        (Date.now() - callStartedAtRef.current) / 1000
+      );
+
+      sendingRef.current = true;
+      setSending(true);
+      setChatError(null);
+      setTurns((prev) => [
+        ...prev,
+        { role: "user", content: clean, timestampSec: elapsedSec },
+      ]);
+      setTextInput("");
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            meetingId: meeting.id,
+            message: clean,
+            history: historySnapshot.map(({ role, content }) => ({
+              role,
+              content,
+            })),
+          }),
+        });
+        const data = (await res.json()) as { reply?: string; error?: string };
+        if (!res.ok) {
+          setChatError(data.error ?? "Unable to get AI response.");
+          return;
+        }
+        const reply = data.reply?.trim() ?? "";
+        if (reply) {
+          const replySec = Math.round(
+            (Date.now() - callStartedAtRef.current) / 1000
+          );
+          setTurns((prev) => [
+            ...prev,
+            { role: "assistant", content: reply, timestampSec: replySec },
+          ]);
+          speakText(reply);
+        }
+      } catch {
+        setChatError("Network error reaching AI assistant.");
+      } finally {
+        sendingRef.current = false;
+        setSending(false);
+      }
+    },
+    [meeting.id, speakText]
+  );
+
+  const sendAudioTurn = useCallback(
+    async (blob: Blob) => {
+      if (sendingRef.current || blob.size < MIN_AUDIO_BYTES) return;
+      const historySnapshot = turnsRef.current;
+      const elapsedSec = Math.round(
+        (Date.now() - callStartedAtRef.current) / 1000
+      );
+
+      sendingRef.current = true;
+      setSending(true);
+      setChatError(null);
+
+      try {
+        const audioBase64 = await blobToBase64(blob);
+        const audioMimeType = blob.type || "audio/webm";
+
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            meetingId: meeting.id,
+            audioBase64,
+            audioMimeType,
+            history: historySnapshot.map(({ role, content }) => ({
+              role,
+              content,
+            })),
+          }),
+        });
+
+        const data = (await res.json()) as {
+          reply?: string;
+          transcript?: string;
+          error?: string;
+        };
+
+        if (!res.ok) {
+          setChatError(data.error ?? "Unable to process voice message.");
+          return;
+        }
+
+        const transcript = data.transcript?.trim() ?? "";
+        const reply = data.reply?.trim() ?? "";
+
+        if (!transcript && !reply) {
+          return;
+        }
+
+        const replySec = Math.round(
+          (Date.now() - callStartedAtRef.current) / 1000
+        );
+
+        setTurns((prev) => [
+          ...prev,
+          ...(transcript
+            ? [
+                {
+                  role: "user" as const,
+                  content: transcript,
+                  timestampSec: elapsedSec,
+                },
+              ]
+            : []),
+          ...(reply
+            ? [
+                {
+                  role: "assistant" as const,
+                  content: reply,
+                  timestampSec: replySec,
+                },
+              ]
+            : []),
+        ]);
+
+        if (reply) {
+          speakText(reply);
+        }
+      } catch {
+        setChatError("Network error sending voice audio to AI.");
+      } finally {
+        sendingRef.current = false;
+        setSending(false);
+      }
+    },
+    [meeting.id, speakText]
+  );
+
+  // Sync Stream Call microphone directly with Voice Activity Detection + Gemini Audio
+  useEffect(() => {
+    if (
+      !isMicEnabled ||
+      !voiceAutoListen ||
+      !micMediaStream ||
+      typeof window === "undefined" ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setHearingVoice(false);
+      return;
+    }
+
+    const audioTracks = micMediaStream
+      .getAudioTracks()
+      .filter((t) => t.readyState === "live" && t.enabled);
+
+    if (audioTracks.length === 0) {
+      setHearingVoice(false);
+      return;
+    }
+
+    let cancelled = false;
+    const audioOnlyStream = new MediaStream(audioTracks);
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+
+    if (!AudioCtx) return;
+
+    const audioCtx = new AudioCtx();
+    const source = audioCtx.createMediaStreamSource(audioOnlyStream);
+    const analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 1024;
+    source.connect(analyser);
+
+    const sampleBuffer = new Uint8Array(analyser.fftSize);
+    const mimeType = getSupportedAudioMimeType();
+
+    let recorder: MediaRecorder | null = null;
+    let chunks: BlobPart[] = [];
+    let speechStartedAt = 0;
+    let lastSpeechAt = 0;
+    let discardCurrent = false;
+
+    const stopRecording = (discard: boolean) => {
+      if (recorder && recorder.state === "recording") {
+        discardCurrent = discard;
+        try {
+          recorder.stop();
+        } catch {
+          // Ignore stop errors during cleanup
+        }
+      }
+      setHearingVoice(false);
+    };
+
+    const startRecording = () => {
+      if (cancelled || (recorder && recorder.state === "recording")) return;
+      try {
+        chunks = [];
+        discardCurrent = false;
+        const nextRecorder = mimeType
+          ? new MediaRecorder(audioOnlyStream, { mimeType })
+          : new MediaRecorder(audioOnlyStream);
+
+        nextRecorder.ondataavailable = (ev) => {
+          if (ev.data.size > 0) {
+            chunks.push(ev.data);
+          }
+        };
+
+        nextRecorder.onstop = () => {
+          const duration = Date.now() - speechStartedAt;
+          const recordedBlob = new Blob(chunks, {
+            type: nextRecorder.mimeType || mimeType || "audio/webm",
+          });
+          chunks = [];
+          recorder = null;
+
+          if (
+            !cancelled &&
+            !discardCurrent &&
+            duration >= MIN_SPEECH_DURATION_MS &&
+            recordedBlob.size >= MIN_AUDIO_BYTES
+          ) {
+            void sendAudioTurn(recordedBlob);
+          }
+        };
+
+        recorder = nextRecorder;
+        speechStartedAt = Date.now();
+        lastSpeechAt = speechStartedAt;
+        nextRecorder.start();
+        setHearingVoice(true);
+      } catch {
+        setHearingVoice(false);
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      if (cancelled) return;
+
+      if (audioCtx.state === "suspended") {
+        void audioCtx.resume().catch(() => {});
+      }
+
+      if (
+        isSpeakingRef.current ||
+        sendingRef.current ||
+        !voiceAutoListenRef.current
+      ) {
+        if (recorder && recorder.state === "recording") {
+          stopRecording(true);
+        }
+        return;
+      }
+
+      analyser.getByteTimeDomainData(sampleBuffer);
+      let sumSquares = 0;
+      for (let i = 0; i < sampleBuffer.length; i++) {
+        const normalized = (sampleBuffer[i] - 128) / 128;
+        sumSquares += normalized * normalized;
+      }
+      const rms = Math.sqrt(sumSquares / sampleBuffer.length);
+      const now = Date.now();
+
+      if (recorder && recorder.state === "recording") {
+        if (rms > SPEECH_CONTINUE_RMS) {
+          lastSpeechAt = now;
+        }
+        const silenceElapsed = now - lastSpeechAt;
+        const totalElapsed = now - speechStartedAt;
+        if (
+          silenceElapsed >= SILENCE_TIMEOUT_MS ||
+          totalElapsed >= MAX_SPEECH_DURATION_MS
+        ) {
+          stopRecording(false);
+        }
+      } else if (rms > SPEECH_START_RMS) {
+        startRecording();
+      }
+    }, 80);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      stopRecording(true);
+      source.disconnect();
+      void audioCtx.close().catch(() => {});
+    };
+  }, [isMicEnabled, voiceAutoListen, micMediaStream, sendAudioTurn]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (callingState === CallingState.LEFT && !endingCall) {
+      void onLeave();
+    }
+  }, [callingState, endingCall, onLeave]);
+
+  if (endingCall || callingState === CallingState.LEFT) {
+    return (
+      <div className="min-h-[600px] rounded-xl border bg-slate-950 text-white flex flex-col items-center justify-center gap-4 p-8 text-center">
+        <Loader2 className="h-10 w-10 animate-spin text-emerald-400" />
+        <div className="space-y-1">
+          <h2 className="text-lg font-semibold">
+            Wrapping up {meeting.name}...
+          </h2>
+          <p className="text-sm text-slate-400 max-w-md">
+            Saving your transcript and generating your AI summary &amp;
+            practice questionnaire.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const listeningActive = isMicEnabled && voiceAutoListen;
+  const latestAssistantTurn =
+    [...turns].reverse().find((t) => t.role === "assistant")?.content ?? "";
+
+  return (
+    <div className="grid lg:grid-cols-3 gap-4 h-full">
+      <div className="lg:col-span-2 flex flex-col justify-between rounded-xl border bg-slate-950 text-white p-4 min-h-[600px] gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Badge className="bg-emerald-600 text-white">Live Call</Badge>
+            <span className="font-medium text-sm">{meeting.name}</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <span className="hidden sm:inline text-xs text-slate-400">
+              Connected with {agentName}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              onClick={() => void onLeave()}
+            >
+              <PhoneOff className="h-3.5 w-3.5" />
+              End &amp; Summarize
+            </Button>
+          </div>
+        </div>
+
+        {/* Main AI Agent Stage Tile */}
+        <div
+          className={`relative flex-1 min-h-[280px] rounded-xl bg-slate-900/90 border flex flex-col items-center justify-center p-6 transition-colors ${
+            isSpeaking
+              ? "border-emerald-500 ring-2 ring-emerald-500/30"
+              : hearingVoice
+                ? "border-emerald-400/70 ring-2 ring-emerald-400/20"
+                : sending
+                  ? "border-blue-500/60"
+                  : "border-slate-800"
+          }`}
+        >
+          <div className="relative flex flex-col items-center gap-4 max-w-md text-center">
+            <div
+              className={`rounded-full p-1 transition-all ${
+                isSpeaking
+                  ? "ring-4 ring-emerald-400/50 scale-105"
+                  : hearingVoice
+                    ? "ring-4 ring-emerald-400/30"
+                    : sending
+                      ? "ring-2 ring-blue-400/40 animate-pulse"
+                      : ""
+              }`}
+            >
+              <GeneratedAvatar
+                seed={agentName}
+                className="h-24 w-24 border-2 border-slate-700"
+              />
+            </div>
+
+            <div
+              className="h-7 flex items-center justify-center gap-1"
+              aria-hidden="true"
+            >
+              {isSpeaking ? (
+                [14, 24, 18, 28, 20, 26, 14, 22, 16].map((height, idx) => (
+                  <span
+                    key={idx}
+                    className="w-1 rounded-full bg-emerald-400 animate-pulse"
+                    style={{
+                      height: `${height}px`,
+                      animationDelay: `${idx * 90}ms`,
+                    }}
+                  />
+                ))
+              ) : sending ? (
+                <span className="text-xs text-blue-300 font-medium">
+                  {agentName} is thinking...
+                </span>
+              ) : hearingVoice ? (
+                <span className="text-xs text-emerald-300 font-medium animate-pulse">
+                  Hearing your voice...
+                </span>
+              ) : (
+                <span className="text-xs text-slate-400">
+                  {listeningActive
+                    ? "Listening via your call mic — speak anytime"
+                    : !isMicEnabled
+                      ? "Unmute your mic below to talk with AI"
+                      : "AI voice listening paused"}
+                </span>
+              )}
+            </div>
+
+            {latestAssistantTurn && (
+              <p className="text-xs text-slate-300 bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2 line-clamp-3">
+                {latestAssistantTurn}
+              </p>
+            )}
+          </div>
+
+          <div className="absolute bottom-3 left-3 flex items-center gap-2 rounded-md bg-slate-950/80 px-2.5 py-1 text-xs font-medium text-slate-200 border border-slate-800">
+            <span>{agentName}</span>
+            <span
+              className={`h-2 w-2 rounded-full ${
+                isSpeaking
+                  ? "bg-emerald-400"
+                  : hearingVoice
+                    ? "bg-amber-400"
+                    : "bg-slate-500"
+              }`}
+            />
+          </div>
+        </div>
+
+        {/* Docked Human Participant Tile(s) from Stream Video */}
+        <div className="h-40 flex items-center justify-center overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60">
+          <SpeakerLayout participantsBarPosition="bottom" />
+        </div>
+
+        <div className="pt-1 flex items-center justify-center">
+          <CallControls onLeave={onLeave} />
+        </div>
+      </div>
+
+      <Card className="flex flex-col h-[600px]">
+        <CardHeader className="pb-3 border-b">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <GeneratedAvatar seed={agentName} className="h-8 w-8" />
+              <div>
+                <CardTitle className="text-sm">{agentName}</CardTitle>
+                <p className="text-[11px] text-muted-foreground">
+                  {hearingVoice
+                    ? "Hearing your voice..."
+                    : listeningActive
+                      ? "Voice active (Call Mic)"
+                      : "Real-Time AI Voice & Chat"}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                size="icon"
+                variant={speakReplies ? "secondary" : "ghost"}
+                onClick={() => {
+                  const next = !speakReplies;
+                  setSpeakReplies(next);
+                  if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
+                    window.speechSynthesis.cancel();
+                    isSpeakingRef.current = false;
+                    setIsSpeaking(false);
+                  }
+                }}
+                title={speakReplies ? "Mute AI voice" : "Enable AI voice"}
+              >
+                <Volume2 className="h-4 w-4" />
+              </Button>
+              <Button
+                type="button"
+                size="icon"
+                variant={voiceAutoListen ? "secondary" : "outline"}
+                onClick={() => setVoiceAutoListen((v) => !v)}
+                title={
+                  voiceAutoListen
+                    ? "Pause AI voice listening"
+                    : "Resume AI voice listening"
+                }
+              >
+                {voiceAutoListen ? (
+                  <Mic className="h-4 w-4 text-emerald-600" />
+                ) : (
+                  <MicOff className="h-4 w-4 text-muted-foreground" />
+                )}
+              </Button>
+            </div>
+          </div>
+        </CardHeader>
+
+        <CardContent className="flex-1 flex flex-col justify-between p-4 overflow-hidden gap-3">
+          <div className="flex-1 overflow-y-auto space-y-3 pr-1">
+            {turns.map((turn, idx) => (
+              <div
+                key={idx}
+                className={`rounded-lg px-3 py-2 text-xs leading-relaxed ${
+                  turn.role === "user"
+                    ? "bg-primary text-primary-foreground ml-6"
+                    : "bg-muted mr-6"
+                }`}
+              >
+                {turn.content}
+              </div>
+            ))}
+            {sending && (
+              <div className="rounded-lg px-3 py-2 text-xs bg-muted mr-6 text-muted-foreground animate-pulse">
+                {agentName} is thinking...
+              </div>
+            )}
+          </div>
+
+          {chatError && (
+            <p className="text-xs text-destructive">{chatError}</p>
+          )}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void sendTextTurn(textInput);
+            }}
+            className="flex gap-2"
+          >
+            <Input
+              value={textInput}
+              onChange={(e) => setTextInput(e.target.value)}
+              placeholder={`Message ${agentName}...`}
+              disabled={sending}
+            />
+            <Button
+              type="submit"
+              size="icon"
+              disabled={sending || !textInput.trim()}
+            >
+              <Send className="h-4 w-4" />
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+export function VideoCallView({
+  meeting,
+  userId,
+  userName,
+  userAvatar,
+}: VideoCallViewProps) {
+  const router = useRouter();
+  const [client, setClient] = useState<StreamVideoClient | null>(null);
+  const [call, setCall] = useState<ReturnType<StreamVideoClient["call"]> | null>(
+    null
+  );
+  const [joined, setJoined] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [endingCall, setEndingCall] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const leftRef = useRef(false);
+  const recordedTurnsRef = useRef<RecordedTurn[]>([]);
+
+  const handleTurnsChange = useCallback((nextTurns: RecordedTurn[]) => {
+    recordedTurnsRef.current = nextTurns;
+  }, []);
+
+  const apiKey = process.env.NEXT_PUBLIC_STREAM_VIDEO_API_KEY;
+  const agentName = meeting.agents?.name ?? "AI Agent";
+
+  async function handleJoinCall() {
+    if (!apiKey) {
+      setError(
+        "Stream Video API key is not configured in .env.local (NEXT_PUBLIC_STREAM_VIDEO_API_KEY)."
+      );
+      return;
+    }
+
+    leftRef.current = false;
+    setConnecting(true);
+    setError(null);
+
+    try {
+      const tokenRes = await fetch("/api/stream/token", { method: "POST" });
+      if (!tokenRes.ok) {
+        const errJson = (await tokenRes.json()) as { error?: string };
+        throw new Error(errJson.error ?? "Unable to fetch Stream token.");
+      }
+
+      const { videoToken } = (await tokenRes.json()) as { videoToken: string };
+
+      const videoClient = new StreamVideoClient({
+        apiKey,
+        user: {
+          id: userId,
+          name: userName,
+          image: userAvatar?.startsWith("http") ? userAvatar : undefined,
+        },
+        token: videoToken,
+      });
+
+      const videoCall = videoClient.call("default", meeting.id);
+      await videoCall.join({ create: true });
+
+      await updateMeetingStatus(meeting.id, "active");
+
+      setClient(videoClient);
+      setCall(videoCall);
+      setJoined(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to join call.");
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  const handleLeaveCall = useCallback(async () => {
+    if (leftRef.current) return;
+    leftRef.current = true;
+    setEndingCall(true);
+    try {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+
+      // Tear down Stream call with a short timeout so WebRTC never blocks completion
+      await Promise.race([
+        (async () => {
+          if (call && call.state.callingState !== CallingState.LEFT) {
+            await call.endCall().catch(() => call.leave().catch(() => {}));
+          }
+          await client?.disconnectUser().catch(() => {});
+        })(),
+        new Promise((resolve) => setTimeout(resolve, 2000)),
+      ]);
+
+      const res = await fetch(`/api/meetings/${meeting.id}/complete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ turns: recordedTurnsRef.current }),
+      });
+
+      if (!res.ok) {
+        await updateMeetingStatus(meeting.id, "completed");
+      }
+    } catch {
+      await updateMeetingStatus(meeting.id, "completed").catch(() => {});
+    } finally {
+      router.push(`/meetings/${meeting.id}`);
+      router.refresh();
+    }
+  }, [call, client, meeting.id, router]);
+
+  useEffect(() => {
+    if (!joined) return;
+
+    const completeWithKeepalive = () => {
+      if (leftRef.current) return;
+      leftRef.current = true;
+      try {
+        void fetch(`/api/meetings/${meeting.id}/complete`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ turns: recordedTurnsRef.current }),
+          keepalive: true,
+        });
+      } catch {
+        // Ignore network errors during page unload
+      }
+    };
+
+    window.addEventListener("pagehide", completeWithKeepalive);
+    return () => {
+      window.removeEventListener("pagehide", completeWithKeepalive);
+      if ((!call && !client) || leftRef.current) return;
+      completeWithKeepalive();
+      void call?.leave().catch(() => {});
+      void client?.disconnectUser().catch(() => {});
+    };
+  }, [call, client, joined, meeting.id]);
+
+  if (!joined || !client || !call) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
+        <Card className="w-full max-w-lg bg-slate-900 border-slate-800 text-white">
+          <CardHeader className="text-center space-y-3">
+            <div className="mx-auto flex items-center justify-center -space-x-3">
+              <UserAvatar
+                name={userName}
+                avatarUrl={userAvatar}
+                className="h-14 w-14 border-2 border-slate-900"
+                textClassName="text-base"
+              />
+              <GeneratedAvatar
+                seed={agentName}
+                className="h-16 w-16 border-2 border-slate-900"
+              />
+            </div>
+            <CardTitle className="text-xl">{meeting.name}</CardTitle>
+            <p className="text-sm text-slate-400">
+              Ready to join real-time video call with{" "}
+              <span className="text-emerald-400 font-medium">{agentName}</span>
+            </p>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="rounded-lg bg-slate-950/60 border border-slate-800 p-3 text-xs text-slate-300 space-y-1">
+              <div className="flex items-center gap-1.5 font-medium text-emerald-400">
+                <Bot className="h-3.5 w-3.5" />
+                Agent Persona Instructions
+              </div>
+              <p className="line-clamp-3 text-slate-400">
+                {meeting.agents?.instructions}
+              </p>
+            </div>
+
+            {error && (
+              <div className="rounded-md bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-300">
+                {error}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-3 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="border-slate-700 text-slate-200 hover:bg-slate-800"
+                onClick={() => router.push(`/meetings/${meeting.id}`)}
+              >
+                <PhoneOff className="h-4 w-4" />
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white"
+                onClick={handleJoinCall}
+                disabled={connecting}
+              >
+                {connecting ? "Connecting to Stream..." : "Join Video Call"}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-background p-4 md:p-6">
+      <StreamVideo client={client}>
+        <StreamTheme>
+          <StreamCall call={call}>
+            <ActiveCallStage
+              meeting={meeting}
+              endingCall={endingCall}
+              onTurnsChange={handleTurnsChange}
+              onLeave={handleLeaveCall}
+            />
+          </StreamCall>
+        </StreamTheme>
+      </StreamVideo>
+    </div>
+  );
+}
