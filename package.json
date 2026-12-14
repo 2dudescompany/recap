@@ -13,7 +13,6 @@
   "dependencies": {
     "@dicebear/collection": "^9.2.2",
     "@dicebear/core": "^9.2.2",
-    "@inngest/agent-kit": "^0.13.2",
     "@radix-ui/react-dialog": "^1.1.6",
     "@radix-ui/react-label": "^2.1.2",
     "@radix-ui/react-select": "^2.1.6",
@@ -32,7 +31,6 @@
     "lucide-react": "^0.487.0",
     "next": "15.3.2",
     "openai": "^4.95.1",
-    "razorpay": "^2.9.6",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "stream-chat": "^8.60.0",
