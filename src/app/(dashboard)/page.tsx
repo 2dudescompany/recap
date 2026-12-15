@@ -33,6 +33,7 @@ export default async function DashboardPage() {
 
   return (
     <DashboardOverview
+      userId={user.id}
       userName={userName}
       userAvatar={userAvatar}
       agents={agents}

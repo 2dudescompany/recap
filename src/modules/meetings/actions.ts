@@ -11,6 +11,8 @@ import { ensureMeetingFollowUpChannel } from "@/lib/stream-chat";
 import { fetchTranscriptItems } from "@/modules/meetings/utils";
 import type {
   Meeting,
+  MeetingParticipantProfile,
+  MeetingParticipantRole,
   MeetingStatus,
   MeetingWithAgent,
   TranscriptItem,
@@ -22,6 +24,92 @@ const meetingSchema = z.object({
   agentId: z.string().uuid("Please select a valid AI agent."),
 });
 
+type ServerSupabaseClient = Awaited<ReturnType<typeof createClient>>;
+
+async function attachMeetingParticipants(
+  supabase: ServerSupabaseClient,
+  meetings: MeetingWithAgent[]
+): Promise<MeetingWithAgent[]> {
+  if (meetings.length === 0) return meetings;
+
+  const meetingIds = meetings.map((m) => m.id);
+  const { data: participantRows, error: participantsError } = await supabase
+    .from("meeting_participants")
+    .select("meeting_id, user_id, role, joined_at")
+    .in("meeting_id", meetingIds)
+    .order("joined_at", { ascending: true });
+
+  const userIds = new Set<string>(meetings.map((m) => m.user_id));
+  if (!participantsError && participantRows) {
+    for (const row of participantRows) {
+      userIds.add(row.user_id as string);
+    }
+  }
+
+  const profileMap = new Map<
+    string,
+    { full_name: string | null; email: string | null; avatar_url: string | null }
+  >();
+
+  if (userIds.size > 0) {
+    const { data: profiles } = await supabase
+      .from("profiles")
+      .select("id, full_name, email, avatar_url")
+      .in("id", Array.from(userIds));
+
+    for (const p of profiles ?? []) {
+      profileMap.set(p.id, {
+        full_name: p.full_name,
+        email: p.email,
+        avatar_url: p.avatar_url,
+      });
+    }
+  }
+
+  const byMeeting = new Map<string, MeetingParticipantProfile[]>();
+  if (!participantsError && participantRows) {
+    for (const row of participantRows) {
+      const mId = row.meeting_id as string;
+      const uId = row.user_id as string;
+      const prof = profileMap.get(uId);
+      const list = byMeeting.get(mId) ?? [];
+      list.push({
+        user_id: uId,
+        role: (row.role === "host" ? "host" : "participant") as MeetingParticipantRole,
+        joined_at: row.joined_at as string,
+        full_name: prof?.full_name ?? null,
+        email: prof?.email ?? null,
+        avatar_url: prof?.avatar_url ?? null,
+      });
+      byMeeting.set(mId, list);
+    }
+  }
+
+  return meetings.map((meeting) => {
+    const list = [...(byMeeting.get(meeting.id) ?? [])];
+    if (!list.some((p) => p.user_id === meeting.user_id)) {
+      const hostProf = profileMap.get(meeting.user_id);
+      list.unshift({
+        user_id: meeting.user_id,
+        role: "host",
+        joined_at: meeting.created_at,
+        full_name: hostProf?.full_name ?? null,
+        email: hostProf?.email ?? null,
+        avatar_url: hostProf?.avatar_url ?? null,
+      });
+    } else {
+      list.sort((a, b) => {
+        if (a.role === b.role) return a.joined_at.localeCompare(b.joined_at);
+        return a.role === "host" ? -1 : 1;
+      });
+    }
+    return {
+      ...meeting,
+      participants: list,
+    };
+  });
+}
+
 export const getMeetings = cache(async function getMeetings(): Promise<MeetingWithAgent[]> {
   const user = await getCachedUser();
   if (!user) return [];
@@ -30,14 +118,16 @@ export const getMeetings = cache(async function getMeetings(): Promise<MeetingWi
   const { data, error } = await supabase
     .from("meetings")
     .select("*, agents!meetings_agent_id_fkey(id, name, instructions)")
-    .eq("user_id", user.id)
     .order("created_at", { ascending: false });
 
   if (error) {
     throw new Error(error.message);
   }
 
-  return (data as MeetingWithAgent[]) ?? [];
+  return attachMeetingParticipants(
+    supabase,
+    (data as MeetingWithAgent[]) ?? []
+  );
 });
 
 export const getMeetingById = cache(async function getMeetingById(
@@ -51,14 +141,18 @@ export const getMeetingById = cache(async function getMeetingById(
     .from("meetings")
     .select("*, agents!meetings_agent_id_fkey(id, name, instructions)")
     .eq("id", meetingId)
-    .eq("user_id", user.id)
     .maybeSingle();
 
   if (error) {
     throw new Error(error.message);
   }
 
-  return (data as MeetingWithAgent | null) ?? null;
+  if (!data) return null;
+
+  const [withParticipants] = await attachMeetingParticipants(supabase, [
+    data as MeetingWithAgent,
+  ]);
+  return withParticipants ?? null;
 });
 
 export async function createMeeting(input: {
@@ -165,7 +259,13 @@ export async function updateMeetingStatus(
 
   const updates: Record<string, unknown> = { status };
   if (status === "active") {
-    updates.started_at = new Date().toISOString();
+    const { data: existing } = await supabase
+      .from("meetings")
+      .select("started_at")
+      .eq("id", meetingId)
+      .maybeSingle();
+    updates.started_at = existing?.started_at ?? new Date().toISOString();
+    updates.ended_at = null;
   }
   if (status === "completed" || status === "processing") {
     updates.ended_at = new Date().toISOString();
@@ -174,8 +274,7 @@ export async function updateMeetingStatus(
   const { error } = await supabase
     .from("meetings")
     .update(updates)
-    .eq("id", meetingId)
-    .eq("user_id", user.id);
+    .eq("id", meetingId);
 
   if (error) {
     return { error: error.message };
@@ -212,6 +311,32 @@ export async function deleteMeeting(
   return {};
 }
 
+export async function leaveSharedMeeting(
+  meetingId: string
+): Promise<ActionResponse> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) return { error: "Unauthorized." };
+
+  const { error } = await supabase
+    .from("meeting_participants")
+    .delete()
+    .eq("meeting_id", meetingId)
+    .eq("user_id", user.id);
+
+  if (error) {
+    return { error: error.message };
+  }
+
+  revalidatePath(`/meetings/${meetingId}`);
+  revalidatePath("/meetings");
+  revalidatePath("/");
+  return {};
+}
+
 export async function getMeetingTranscript(
   meetingId: string
 ): Promise<TranscriptItem[]> {
@@ -222,30 +347,51 @@ export async function getMeetingTranscript(
     const items = await fetchTranscriptItems(meeting.transcript_url);
     if (items.length === 0) return [];
 
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const participantNameMap = new Map<string, string>();
+    for (const p of meeting.participants ?? []) {
+      const label = p.full_name || p.email || "Participant";
+      participantNameMap.set(p.user_id, label);
+    }
 
-    const { data: profile } = user
-      ? await supabase
-          .from("profiles")
-          .select("full_name, email")
-          .eq("id", user.id)
-          .maybeSingle()
-      : { data: null };
+    const missingSpeakerIds = Array.from(
+      new Set(
+        items
+          .map((item) => item.speaker_id)
+          .filter(
+            (id): id is string =>
+              Boolean(id) &&
+              id !== meeting.agent_id &&
+              !participantNameMap.has(id)
+          )
+      )
+    );
+
+    if (missingSpeakerIds.length > 0) {
+      const supabase = await createClient();
+      const { data: extraProfiles } = await supabase
+        .from("profiles")
+        .select("id, full_name, email")
+        .in("id", missingSpeakerIds);
+
+      for (const p of extraProfiles ?? []) {
+        participantNameMap.set(p.id, p.full_name || p.email || "Participant");
+      }
+    }
 
     return items.map((item) => {
-      if (item.speaker_id === meeting.agent_id) {
+      if (item.speaker_id === meeting.agent_id || item.speaker_role === "agent") {
         return {
           ...item,
-          speaker_name: meeting.agents?.name ?? "AI Agent",
+          speaker_name: meeting.agents?.name ?? item.speaker_name ?? "AI Agent",
           speaker_role: "agent",
         };
       }
       return {
         ...item,
-        speaker_name: profile?.full_name || profile?.email || "You",
+        speaker_name:
+          participantNameMap.get(item.speaker_id) ||
+          item.speaker_name ||
+          "Participant",
         speaker_role: "user",
       };
     });

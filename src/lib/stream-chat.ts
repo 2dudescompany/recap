@@ -37,6 +37,7 @@ export async function ensureMeetingFollowUpChannel(params: {
   meetingName: string;
   userId: string;
   userName?: string;
+  userAvatar?: string | null;
   agentId: string;
   agentName: string;
   summary?: string;
@@ -48,6 +49,9 @@ export async function ensureMeetingFollowUpChannel(params: {
       id: params.userId,
       name: params.userName || "User",
       role: "user",
+      ...(params.userAvatar?.startsWith("http")
+        ? { image: params.userAvatar }
+        : {}),
     },
     {
       id: params.agentId,
@@ -62,6 +66,7 @@ export async function ensureMeetingFollowUpChannel(params: {
   });
 
   await channel.create();
+  await channel.addMembers([params.userId, params.agentId]).catch(() => {});
 
   if (params.summary) {
     await channel.sendMessage({

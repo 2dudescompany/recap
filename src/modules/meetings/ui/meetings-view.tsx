@@ -5,19 +5,24 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Calendar,
+  Check,
   CheckCircle2,
   Clock,
   CornerDownRight,
+  Link2,
   Loader2,
+  LogOut,
   PhoneOff,
   Plus,
   Search,
   Trash2,
+  Users,
   Video,
   XCircle,
 } from "lucide-react";
 import type { Agent, MeetingStatus, MeetingWithAgent } from "@/types/database";
-import { deleteMeeting } from "@/modules/meetings/actions";
+import { deleteMeeting, leaveSharedMeeting } from "@/modules/meetings/actions";
+import { buildMeetingInvitePath } from "@/modules/meetings/utils";
 import { formatDuration } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -37,6 +42,7 @@ interface MeetingsViewProps {
   meetings: MeetingWithAgent[];
   agents: Agent[];
   isPro: boolean;
+  currentUserId: string;
 }
 
 const STATUS_BADGE_MAP: Record<
@@ -81,15 +87,22 @@ export function MeetingsView({
   meetings,
   agents,
   isPro,
+  currentUserId,
 }: MeetingsViewProps) {
   const router = useRouter();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [endingId, setEndingId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [agentFilter, setAgentFilter] = useState<string>("all");
+
+  const ownedMeetings = useMemo(
+    () => meetings.filter((m) => m.user_id === currentUserId),
+    [meetings, currentUserId]
+  );
 
   const filteredMeetings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -112,6 +125,30 @@ export function MeetingsView({
     await deleteMeeting(meetingId);
     setDeletingId(null);
     router.refresh();
+  }
+
+  async function handleLeaveShared(meetingId: string) {
+    setDeletingId(meetingId);
+    await leaveSharedMeeting(meetingId);
+    setDeletingId(null);
+    router.refresh();
+  }
+
+  async function handleCopyInvite(meeting: MeetingWithAgent) {
+    if (typeof window === "undefined") return;
+    const url = `${window.location.origin}${buildMeetingInvitePath(
+      meeting.id,
+      meeting.invite_token
+    )}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(meeting.id);
+      setTimeout(() => {
+        setCopiedId((prev) => (prev === meeting.id ? null : prev));
+      }, 2000);
+    } catch {
+      setActionError("Unable to copy invite link to clipboard.");
+    }
   }
 
   async function handleEndMeeting(meetingId: string) {
@@ -149,8 +186,8 @@ export function MeetingsView({
         <div className="flex items-center gap-3">
           <Badge variant="secondary">
             {isPro
-              ? `Pro Plan: ${meetings.filter((m) => m.status === "upcoming" || m.status === "active" || m.status === "processing").length} / 30 Running`
-              : `Free Plan: ${meetings.length} / 1 Meeting`}
+              ? `Pro Plan: ${ownedMeetings.filter((m) => m.status === "upcoming" || m.status === "active" || m.status === "processing").length} / 30 Running`
+              : `Free Plan: ${ownedMeetings.length} / 1 Meeting`}
           </Badge>
           <Button onClick={() => setDialogOpen(true)}>
             <Plus className="h-4 w-4" />
@@ -253,12 +290,31 @@ export function MeetingsView({
                 className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 hover:bg-muted/30 transition-colors"
               >
                 <div className="min-w-0 space-y-1 flex-1">
-                  <Link
-                    href={`/meetings/${meeting.id}`}
-                    className="font-semibold text-sm hover:underline block truncate"
-                  >
-                    {meeting.name}
-                  </Link>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Link
+                      href={`/meetings/${meeting.id}`}
+                      className="font-semibold text-sm hover:underline truncate"
+                    >
+                      {meeting.name}
+                    </Link>
+                    {meeting.user_id !== currentUserId && (
+                      <Badge
+                        variant="secondary"
+                        className="text-[10px] px-1.5 py-0 shrink-0"
+                      >
+                        Shared
+                      </Badge>
+                    )}
+                    {(meeting.participants?.length ?? 0) > 1 && (
+                      <span
+                        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground shrink-0"
+                        title={`${meeting.participants?.length} participants`}
+                      >
+                        <Users className="h-3 w-3" />
+                        {meeting.participants?.length}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
                     <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
                     <span className="font-medium text-foreground/80">
@@ -328,18 +384,53 @@ export function MeetingsView({
                         )}
                       </Button>
                     )}
+                    {(meeting.status === "upcoming" ||
+                      meeting.status === "active") &&
+                      meeting.invite_token && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleCopyInvite(meeting)}
+                          title="Copy shareable invite link for another user"
+                        >
+                          {copiedId === meeting.id ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Link2 className="h-3.5 w-3.5" />
+                              Invite
+                            </>
+                          )}
+                        </Button>
+                      )}
                     <Button asChild variant="outline" size="sm">
                       <Link href={`/meetings/${meeting.id}`}>Details</Link>
                     </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      disabled={deletingId === meeting.id}
-                      onClick={() => handleDelete(meeting.id)}
-                      title="Delete meeting"
-                    >
-                      <Trash2 className="h-4 w-4 text-muted-foreground hover:text-destructive" />
-                    </Button>
+                    {meeting.user_id === currentUserId ? (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        disabled={deletingId === meeting.id}
+                        onClick={() => handleDelete(meeting.id)}
+                        title="Delete meeting"
+                      >
+                        <Trash2 className="h-4 w-4 text-muted-foreground hover:text-destructive" />
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        disabled={deletingId === meeting.id}
+                        onClick={() => handleLeaveShared(meeting.id)}
+                        title="Remove shared meeting from my list"
+                      >
+                        <LogOut className="h-4 w-4 text-muted-foreground hover:text-destructive" />
+                      </Button>
+                    )}
                   </div>
                 </div>
               </div>

@@ -5,10 +5,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
   ClipboardCheck,
   Clock,
   FileText,
+  Link2,
   Loader2,
   MessageSquare,
   PhoneOff,
@@ -24,7 +26,10 @@ import type {
   TranscriptItem,
 } from "@/types/database";
 import { formatDuration } from "@/lib/utils";
-import { parseSummaryAndQuestions } from "@/modules/meetings/utils";
+import {
+  buildMeetingInvitePath,
+  parseSummaryAndQuestions,
+} from "@/modules/meetings/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -178,6 +183,49 @@ export function MeetingDetailView({
   const [queueingInngest, setQueueingInngest] = useState(false);
   const [inngestNotice, setInngestNotice] = useState<string | null>(null);
   const [transcriptQuery, setTranscriptQuery] = useState("");
+  const [inviteCopied, setInviteCopied] = useState(false);
+
+  const humanParticipants = useMemo(() => {
+    if (meeting.participants && meeting.participants.length > 0) {
+      return meeting.participants;
+    }
+    return [
+      {
+        user_id: userId,
+        role: "host" as const,
+        joined_at: meeting.created_at,
+        full_name: userName,
+        email: null,
+        avatar_url: userAvatar ?? null,
+      },
+    ];
+  }, [meeting.created_at, meeting.participants, userAvatar, userId, userName]);
+
+  const participantAvatarMap = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const p of humanParticipants) {
+      map.set(p.user_id, p.avatar_url ?? null);
+    }
+    if (!map.has(userId)) {
+      map.set(userId, userAvatar ?? null);
+    }
+    return map;
+  }, [humanParticipants, userAvatar, userId]);
+
+  async function handleCopyInvite() {
+    if (typeof window === "undefined") return;
+    const url = `${window.location.origin}${buildMeetingInvitePath(
+      meeting.id,
+      meeting.invite_token
+    )}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setInviteCopied(true);
+      setTimeout(() => setInviteCopied(false), 2000);
+    } catch {
+      setInngestNotice("Unable to copy invite link to clipboard.");
+    }
+  }
 
   useEffect(() => {
     setRecordingUrl(meeting.recording_url);
@@ -357,14 +405,28 @@ export function MeetingDetailView({
                 <span>
                   Agent: {agentName} • Duration: {durationLabel}
                 </span>
-                <span className="inline-flex items-center gap-1.5 rounded-full border bg-muted/40 px-2 py-0.5">
-                  <UserAvatar
-                    name={userName}
-                    avatarUrl={userAvatar}
-                    className="h-4 w-4"
-                    textClassName="text-[8px]"
-                  />
-                  <span className="text-foreground/85">{userName}</span>
+                <span className="inline-flex flex-wrap items-center gap-1.5 rounded-full border bg-muted/40 px-2 py-0.5">
+                  {humanParticipants.map((participant, idx) => {
+                    const label =
+                      participant.full_name ||
+                      participant.email?.split("@")[0] ||
+                      "Participant";
+                    return (
+                      <span
+                        key={participant.user_id}
+                        className="inline-flex items-center gap-1"
+                      >
+                        {idx > 0 && <span className="text-muted-foreground">+</span>}
+                        <UserAvatar
+                          name={label}
+                          avatarUrl={participant.avatar_url}
+                          className="h-4 w-4"
+                          textClassName="text-[8px]"
+                        />
+                        <span className="text-foreground/85">{label}</span>
+                      </span>
+                    );
+                  })}
                   <span>+</span>
                   <GeneratedAvatar seed={agentName} className="h-4 w-4" />
                   <span className="text-foreground/85">{agentName}</span>
@@ -415,14 +477,36 @@ export function MeetingDetailView({
             )}
           </Button>
           {(meeting.status === "upcoming" || meeting.status === "active") && (
-            <Button asChild>
-              <Link href={`/call/${meeting.id}`}>
-                <Video className="h-4 w-4" />
-                {meeting.status === "active"
-                  ? "Rejoin Live Call"
-                  : "Join Video Call"}
-              </Link>
-            </Button>
+            <>
+              {meeting.invite_token && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleCopyInvite}
+                  title="Copy invite link so another user can join this meeting"
+                >
+                  {inviteCopied ? (
+                    <>
+                      <Check className="h-4 w-4 text-emerald-600" />
+                      Invite Copied
+                    </>
+                  ) : (
+                    <>
+                      <Link2 className="h-4 w-4" />
+                      Copy Invite Link
+                    </>
+                  )}
+                </Button>
+              )}
+              <Button asChild>
+                <Link href={`/call/${meeting.id}`}>
+                  <Video className="h-4 w-4" />
+                  {meeting.status === "active"
+                    ? "Rejoin Live Call"
+                    : "Join Video Call"}
+                </Link>
+              </Button>
+            </>
           )}
         </div>
       </div>
@@ -801,7 +885,8 @@ export function MeetingDetailView({
                             <UserAvatar
                               name={item.speaker_name ?? userName}
                               avatarUrl={
-                                item.speaker_id === userId ? userAvatar : null
+                                participantAvatarMap.get(item.speaker_id) ??
+                                (item.speaker_id === userId ? userAvatar : null)
                               }
                               className="h-6 w-6"
                               textClassName="text-[10px]"

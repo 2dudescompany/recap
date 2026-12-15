@@ -29,7 +29,6 @@ export async function POST(
       .from("meetings")
       .select("*, agents!meetings_agent_id_fkey(id, name, instructions)")
       .eq("id", meetingId)
-      .eq("user_id", user.id)
       .maybeSingle(),
     supabase
       .from("profiles")
@@ -108,8 +107,7 @@ export async function POST(
     const { error: updateError } = await supabase
       .from("meetings")
       .update({ summary: updatedSummary })
-      .eq("id", meetingId)
-      .eq("user_id", user.id);
+      .eq("id", meetingId);
 
     if (updateError) {
       return NextResponse.json(

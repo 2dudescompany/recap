@@ -51,7 +51,6 @@ export async function POST(request: NextRequest) {
         "id, name, summary, status, started_at, transcript_url, agents!meetings_agent_id_fkey(id, name, instructions)"
       )
       .eq("id", body.meetingId)
-      .eq("user_id", user.id)
       .maybeSingle(),
     supabase
       .from("profiles")
@@ -160,8 +159,7 @@ export async function POST(request: NextRequest) {
           .update({
             transcript_url: encodeTranscriptDataUrl(nextItems),
           })
-          .eq("id", meeting.id)
-          .eq("user_id", user.id);
+          .eq("id", meeting.id);
       } catch (persistErr) {
         console.warn("Unable to persist live transcript turn:", persistErr);
       }

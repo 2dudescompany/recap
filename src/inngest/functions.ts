@@ -109,11 +109,17 @@ export const meetingsProcessing = inngest.createFunction(
           };
         });
 
+        const participantNames = (profiles ?? [])
+          .map((p) => p.full_name || p.email?.split("@")[0])
+          .filter((name): name is string => Boolean(name));
+
         return {
           meetingName: meeting?.name ?? "Meeting Session",
           userId: meeting?.user_id ?? "",
           userName:
-            profiles?.[0]?.full_name || profiles?.[0]?.email || "Participant",
+            participantNames.length > 0
+              ? participantNames.join(", ")
+              : "Participant",
           agentId: agent?.id ?? meeting?.agent_id ?? "",
           agentName: agent?.name ?? "AI Agent",
           agentInstructions: agent?.instructions ?? "Helpful AI assistant.",

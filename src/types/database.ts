@@ -42,12 +42,24 @@ export interface Agent {
   updated_at: string;
 }
 
+export type MeetingParticipantRole = "host" | "participant";
+
+export interface MeetingParticipantProfile {
+  user_id: string;
+  role: MeetingParticipantRole;
+  joined_at: string;
+  full_name: string | null;
+  email: string | null;
+  avatar_url: string | null;
+}
+
 export interface Meeting {
   id: string;
   user_id: string;
   agent_id: string;
   name: string;
   status: MeetingStatus;
+  invite_token?: string | null;
   started_at: string | null;
   ended_at: string | null;
   transcript_url: string | null;
@@ -59,6 +71,7 @@ export interface Meeting {
 
 export interface MeetingWithAgent extends Meeting {
   agents: Pick<Agent, "id" | "name" | "instructions"> | null;
+  participants?: MeetingParticipantProfile[];
 }
 
 export interface TranscriptItem {

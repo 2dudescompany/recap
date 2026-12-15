@@ -33,7 +33,6 @@ export async function POST(request: NextRequest) {
         .from("meetings")
         .select("id, name, agent_id, agents!meetings_agent_id_fkey(id, name)")
         .eq("id", meetingId)
-        .eq("user_id", user.id)
         .maybeSingle();
 
       if (meeting) {

@@ -95,3 +95,11 @@ export function parseSummaryAndQuestions(rawSummary?: string | null): {
 
   return { summary, questions: [] };
 }
+
+export function buildMeetingInvitePath(
+  meetingId: string,
+  inviteToken?: string | null
+): string {
+  if (!inviteToken) return `/call/${meetingId}`;
+  return `/call/${meetingId}?invite=${encodeURIComponent(inviteToken)}`;
+}

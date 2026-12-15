@@ -59,8 +59,7 @@ export default async function MeetingDetailPage({
       await supabase
         .from("meetings")
         .update(updates)
-        .eq("id", meetingId)
-        .eq("user_id", user.id);
+        .eq("id", meetingId);
 
       meeting = {
         ...meeting,

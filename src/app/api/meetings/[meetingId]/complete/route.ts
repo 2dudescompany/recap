@@ -17,7 +17,13 @@ import {
 } from "@/modules/meetings/ai-processing";
 
 interface CompleteMeetingBody {
-  turns?: Array<AgentTurnMessage & { timestampSec?: number }>;
+  turns?: Array<
+    AgentTurnMessage & {
+      timestampSec?: number;
+      speakerId?: string;
+      speakerName?: string;
+    }
+  >;
   regenerateSummary?: boolean;
   keepLive?: boolean;
 }
@@ -43,23 +49,41 @@ export async function POST(
     // Allow empty body when completing from Meeting Details page
   }
 
-  const [{ data: meeting, error }, { data: profile }] = await Promise.all([
-    supabase
-      .from("meetings")
-      .select("*, agents!meetings_agent_id_fkey(id, name, instructions)")
-      .eq("id", meetingId)
-      .eq("user_id", user.id)
-      .maybeSingle(),
-    supabase
-      .from("profiles")
-      .select("full_name, email")
-      .eq("id", user.id)
-      .maybeSingle(),
-  ]);
+  const [{ data: meeting, error }, { data: profile }, { data: participantRows }] =
+    await Promise.all([
+      supabase
+        .from("meetings")
+        .select("*, agents!meetings_agent_id_fkey(id, name, instructions)")
+        .eq("id", meetingId)
+        .maybeSingle(),
+      supabase
+        .from("profiles")
+        .select("full_name, email")
+        .eq("id", user.id)
+        .maybeSingle(),
+      supabase
+        .from("meeting_participants")
+        .select("user_id")
+        .eq("meeting_id", meetingId),
+    ]);
 
   if (error || !meeting) {
     return NextResponse.json({ error: "Meeting not found" }, { status: 404 });
   }
+
+  const participantIds = Array.from(
+    new Set([
+      meeting.user_id as string,
+      ...((participantRows ?? []).map((p) => p.user_id as string)),
+    ])
+  );
+  const { data: participantProfiles } =
+    participantIds.length > 0
+      ? await supabase
+          .from("profiles")
+          .select("id, full_name, email")
+          .in("id", participantIds)
+      : { data: [] };
 
   const agent = Array.isArray(meeting.agents)
     ? meeting.agents[0]
@@ -73,6 +97,11 @@ export async function POST(
     profile?.email ||
     user.email?.split("@")[0] ||
     "You";
+  const allParticipantNames = (participantProfiles ?? [])
+    .map((p) => p.full_name || p.email?.split("@")[0])
+    .filter((name): name is string => Boolean(name));
+  const summaryParticipantLabel =
+    allParticipantNames.length > 0 ? allParticipantNames.join(", ") : userName;
 
   const incomingTurns = Array.isArray(body.turns)
     ? body.turns.filter((t) => Boolean(t.content?.trim()))
@@ -91,16 +120,32 @@ export async function POST(
   const recordingUrl: string | null =
     streamArtifacts.recordingUrl ?? meeting.recording_url ?? null;
 
-  if (incomingTurns.length > 0 && (hasIncomingUserTurn || !transcriptUrl)) {
+  const existingDbItems = meeting.transcript_url
+    ? await fetchTranscriptItems(meeting.transcript_url).catch(() => [])
+    : [];
+
+  if (
+    incomingTurns.length > 0 &&
+    (hasIncomingUserTurn || !transcriptUrl) &&
+    incomingTurns.length >= existingDbItems.length
+  ) {
     transcriptItems = incomingTurns.map((turn, idx) => ({
-      speaker_id: turn.role === "assistant" ? agentId : user.id,
-      speaker_name: turn.role === "assistant" ? agentName : userName,
+      speaker_id:
+        turn.role === "assistant"
+          ? agentId
+          : turn.speakerId || user.id,
+      speaker_name:
+        turn.role === "assistant"
+          ? agentName
+          : turn.speakerName || userName,
       speaker_role: turn.role === "assistant" ? "agent" : "user",
       type: "utterance",
       text: turn.content.trim(),
       start_ts: turn.timestampSec ?? idx * 10,
     }));
     transcriptUrl = encodeTranscriptDataUrl(transcriptItems);
+  } else if (existingDbItems.length > 0) {
+    transcriptItems = existingDbItems;
   } else if (transcriptUrl) {
     transcriptItems = await fetchTranscriptItems(transcriptUrl);
   }
@@ -116,8 +161,7 @@ export async function POST(
         transcript_url: transcriptUrl,
         recording_url: recordingUrl,
       })
-      .eq("id", meetingId)
-      .eq("user_id", user.id);
+      .eq("id", meetingId);
 
     if (pauseError) {
       return NextResponse.json(
@@ -151,14 +195,14 @@ export async function POST(
     try {
       summaryText = await generateMeetingSummary({
         meetingName: meeting.name,
-        userName,
+        userName: summaryParticipantLabel,
         agentName,
         agentInstructions,
         transcriptText,
       });
     } catch (err) {
       console.error("Failed to generate meeting summary:", err);
-      summaryText = `### Overview\nSession "${meeting.name}" between ${userName} and ${agentName} completed.\n\n### Notes\n#### Session Summary\n${
+      summaryText = `### Overview\nSession "${meeting.name}" between ${summaryParticipantLabel} and ${agentName} completed.\n\n### Notes\n#### Session Summary\n${
         transcriptText
           ? `- Recorded ${transcriptItems.length} conversation turns.`
           : "- No conversation turns recorded."
@@ -197,8 +241,7 @@ export async function POST(
       recording_url: recordingUrl,
       summary: serializedSummary,
     })
-    .eq("id", meetingId)
-    .eq("user_id", user.id);
+    .eq("id", meetingId);
 
   if (updateError) {
     return NextResponse.json(

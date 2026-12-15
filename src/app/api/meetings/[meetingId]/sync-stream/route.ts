@@ -20,7 +20,6 @@ export async function POST(
     .from("meetings")
     .select("id, recording_url, transcript_url")
     .eq("id", meetingId)
-    .eq("user_id", user.id)
     .maybeSingle();
 
   if (error || !meeting) {
@@ -41,8 +40,7 @@ export async function POST(
     await supabase
       .from("meetings")
       .update(updates)
-      .eq("id", meetingId)
-      .eq("user_id", user.id);
+      .eq("id", meetingId);
   }
 
   const finalRecordingUrl =

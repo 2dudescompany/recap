@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/card";
 
 interface DashboardOverviewProps {
+  userId: string;
   userName: string;
   userAvatar?: string | null;
   agents: Agent[];
@@ -21,12 +22,14 @@ interface DashboardOverviewProps {
 }
 
 export function DashboardOverview({
+  userId,
   userName,
   userAvatar,
   agents,
   meetings,
   isPro,
 }: DashboardOverviewProps) {
+  const ownedMeetings = meetings.filter((m) => m.user_id === userId);
   const completedCount = meetings.filter(
     (m) => m.status === "completed"
   ).length;
@@ -89,8 +92,8 @@ export function DashboardOverview({
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground">
             {isPro
-              ? `${meetings.filter((m) => m.status === "upcoming" || m.status === "active" || m.status === "processing").length} / 30 running limit`
-              : `${meetings.length} / 1 free limit`}
+              ? `${ownedMeetings.filter((m) => m.status === "upcoming" || m.status === "active" || m.status === "processing").length} / 30 running limit`
+              : `${ownedMeetings.length} / 1 free limit`}
           </CardContent>
         </Card>
 
@@ -150,7 +153,14 @@ export function DashboardOverview({
                   className="flex items-center justify-between rounded-lg border p-3 hover:bg-muted/50 transition-colors"
                 >
                   <div>
-                    <p className="text-sm font-medium">{meeting.name}</p>
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-medium">{meeting.name}</p>
+                      {meeting.user_id !== userId && (
+                        <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                          Shared
+                        </Badge>
+                      )}
+                    </div>
                     <p className="text-xs text-muted-foreground">
                       with {meeting.agents?.name ?? "AI Agent"}
                     </p>

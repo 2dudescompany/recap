@@ -18,5 +18,12 @@ export default async function MeetingsPage() {
     getIsUserPro(user.id),
   ]);
 
-  return <MeetingsView meetings={meetings} agents={agents} isPro={isPro} />;
+  return (
+    <MeetingsView
+      meetings={meetings}
+      agents={agents}
+      isPro={isPro}
+      currentUserId={user.id}
+    />
+  );
 }

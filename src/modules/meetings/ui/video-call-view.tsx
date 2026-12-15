@@ -10,14 +10,33 @@ import {
   StreamTheme,
   StreamVideo,
   StreamVideoClient,
+  useCall,
   useCallStateHooks,
 } from "@stream-io/video-react-sdk";
 import "@stream-io/video-react-sdk/dist/css/styles.css";
-import { Bot, Loader2, LogOut, Mic, MicOff, PhoneOff, Send, Volume2 } from "lucide-react";
+import {
+  Bot,
+  Check,
+  Link2,
+  Loader2,
+  LogOut,
+  Mic,
+  MicOff,
+  PhoneOff,
+  Send,
+  Users,
+  Volume2,
+} from "lucide-react";
 import type { MeetingWithAgent } from "@/types/database";
 import type { AgentTurnMessage } from "@/lib/grok";
+import { buildMeetingInvitePath } from "@/modules/meetings/utils";
 
-type RecordedTurn = AgentTurnMessage & { timestampSec?: number };
+type RecordedTurn = AgentTurnMessage & {
+  id?: string;
+  timestampSec?: number;
+  speakerId?: string;
+  speakerName?: string;
+};
 import { updateMeetingStatus } from "@/modules/meetings/actions";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -65,36 +84,51 @@ function getSupportedAudioMimeType(): string {
 
 function ActiveCallStage({
   meeting,
+  userId,
+  userName,
   initialTurns,
   endingCall,
   exitMode,
   keepLiveOnExit,
+  inviteCopied,
+  onCopyInvite,
   onToggleKeepLive,
   onTurnsChange,
   onLeave,
 }: {
   meeting: MeetingWithAgent;
+  userId: string;
+  userName: string;
   initialTurns?: RecordedTurn[];
   endingCall: boolean;
   exitMode: "end" | "keepLive";
   keepLiveOnExit: boolean;
+  inviteCopied: boolean;
+  onCopyInvite: () => void;
   onToggleKeepLive: (next: boolean) => void;
   onTurnsChange: (turns: RecordedTurn[]) => void;
   onLeave: (mode?: "end" | "keepLive") => Promise<void>;
 }) {
-  const { useCallCallingState, useMicrophoneState } = useCallStateHooks();
+  const call = useCall();
+  const { useCallCallingState, useMicrophoneState, useParticipants } =
+    useCallStateHooks();
   const callingState = useCallCallingState();
+  const participants = useParticipants();
   const { isEnabled: isMicEnabled, mediaStream: micMediaStream } =
     useMicrophoneState();
 
   const agentName = meeting.agents?.name ?? "AI Agent";
+  const agentId = meeting.agents?.id ?? meeting.agent_id;
   const callStartedAtRef = useRef<number>(Date.now());
   const [turns, setTurns] = useState<RecordedTurn[]>(() =>
     initialTurns && initialTurns.length > 0
       ? initialTurns
       : [
           {
+            id: "welcome",
             role: "assistant",
+            speakerId: agentId,
+            speakerName: agentName,
             content: `Hi! I'm ${agentName}. Ready when you are—unmute your mic or type below to start our session.`,
             timestampSec: 0,
           },
@@ -165,13 +199,23 @@ function ActiveCallStage({
         (Date.now() - callStartedAtRef.current) / 1000
       );
 
+      const userTurnId =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `u-${Date.now()}`;
+      const userTurn: RecordedTurn = {
+        id: userTurnId,
+        role: "user",
+        speakerId: userId,
+        speakerName: userName,
+        content: clean,
+        timestampSec: elapsedSec,
+      };
+
       sendingRef.current = true;
       setSending(true);
       setChatError(null);
-      setTurns((prev) => [
-        ...prev,
-        { role: "user", content: clean, timestampSec: elapsedSec },
-      ]);
+      setTurns((prev) => [...prev, userTurn]);
       setTextInput("");
 
       try {
@@ -193,16 +237,33 @@ function ActiveCallStage({
           return;
         }
         const reply = data.reply?.trim() ?? "";
+        const syncedTurns: RecordedTurn[] = [userTurn];
         if (reply) {
           const replySec = Math.round(
             (Date.now() - callStartedAtRef.current) / 1000
           );
-          setTurns((prev) => [
-            ...prev,
-            { role: "assistant", content: reply, timestampSec: replySec },
-          ]);
+          const assistantTurn: RecordedTurn = {
+            id:
+              typeof crypto !== "undefined" && "randomUUID" in crypto
+                ? crypto.randomUUID()
+                : `a-${Date.now()}`,
+            role: "assistant",
+            speakerId: agentId,
+            speakerName: agentName,
+            content: reply,
+            timestampSec: replySec,
+          };
+          syncedTurns.push(assistantTurn);
+          setTurns((prev) => [...prev, assistantTurn]);
           speakText(reply);
         }
+        void call
+          ?.sendCustomEvent({
+            type: "ai-turn",
+            senderId: userId,
+            turns: syncedTurns,
+          })
+          .catch(() => {});
       } catch {
         setChatError("Network error reaching AI assistant.");
       } finally {
@@ -210,7 +271,7 @@ function ActiveCallStage({
         setSending(false);
       }
     },
-    [meeting.id, speakText]
+    [agentId, agentName, call, meeting.id, speakText, userId, userName]
   );
 
   const sendAudioTurn = useCallback(
@@ -265,12 +326,17 @@ function ActiveCallStage({
           (Date.now() - callStartedAtRef.current) / 1000
         );
 
-        setTurns((prev) => [
-          ...prev,
+        const newTurns: RecordedTurn[] = [
           ...(transcript
             ? [
                 {
+                  id:
+                    typeof crypto !== "undefined" && "randomUUID" in crypto
+                      ? crypto.randomUUID()
+                      : `vu-${Date.now()}`,
                   role: "user" as const,
+                  speakerId: userId,
+                  speakerName: userName,
                   content: transcript,
                   timestampSec: elapsedSec,
                 },
@@ -279,13 +345,29 @@ function ActiveCallStage({
           ...(reply
             ? [
                 {
+                  id:
+                    typeof crypto !== "undefined" && "randomUUID" in crypto
+                      ? crypto.randomUUID()
+                      : `va-${Date.now()}`,
                   role: "assistant" as const,
+                  speakerId: agentId,
+                  speakerName: agentName,
                   content: reply,
                   timestampSec: replySec,
                 },
               ]
             : []),
-        ]);
+        ];
+
+        setTurns((prev) => [...prev, ...newTurns]);
+
+        void call
+          ?.sendCustomEvent({
+            type: "ai-turn",
+            senderId: userId,
+            turns: newTurns,
+          })
+          .catch(() => {});
 
         if (reply) {
           speakText(reply);
@@ -297,7 +379,7 @@ function ActiveCallStage({
         setSending(false);
       }
     },
-    [meeting.id, speakText]
+    [agentId, agentName, call, meeting.id, speakText, userId, userName]
   );
 
   // Sync Stream Call microphone directly with Voice Activity Detection + Gemini Audio
@@ -463,10 +545,49 @@ function ActiveCallStage({
   }, []);
 
   useEffect(() => {
+    if (!call) return;
+    const unsubscribe = call.on("custom", (event) => {
+      const payload = event.custom as
+        | {
+            type?: string;
+            senderId?: string;
+            turns?: RecordedTurn[];
+          }
+        | undefined;
+      if (
+        !payload ||
+        payload.type !== "ai-turn" ||
+        payload.senderId === userId ||
+        !Array.isArray(payload.turns)
+      ) {
+        return;
+      }
+
+      const incoming = payload.turns;
+      setTurns((prev) => {
+        const existingIds = new Set(prev.map((t) => t.id).filter(Boolean));
+        const fresh = incoming.filter((t) => !t.id || !existingIds.has(t.id));
+        return fresh.length > 0 ? [...prev, ...fresh] : prev;
+      });
+
+      const assistantTurn = [...incoming]
+        .reverse()
+        .find((t) => t.role === "assistant" && t.content);
+      if (assistantTurn) {
+        speakText(assistantTurn.content);
+      }
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [call, speakText, userId]);
+
+  useEffect(() => {
     if (callingState === CallingState.LEFT && !endingCall) {
-      void onLeave(keepLiveOnExit ? "keepLive" : "end");
+      void onLeave(keepLiveOnExit || participants.length > 1 ? "keepLive" : "end");
     }
-  }, [callingState, endingCall, keepLiveOnExit, onLeave]);
+  }, [callingState, endingCall, keepLiveOnExit, onLeave, participants.length]);
 
   if (endingCall || callingState === CallingState.LEFT) {
     return (
@@ -499,8 +620,37 @@ function ActiveCallStage({
           <div className="flex items-center gap-2">
             <Badge className="bg-emerald-600 text-white">Live Call</Badge>
             <span className="font-medium text-sm">{meeting.name}</span>
+            <Badge
+              variant="outline"
+              className="border-slate-700 bg-slate-900 text-slate-300 gap-1 font-normal"
+            >
+              <Users className="h-3 w-3 text-emerald-400" />
+              {participants.length || 1}{" "}
+              {(participants.length || 1) === 1 ? "person" : "people"} +{" "}
+              {agentName}
+            </Badge>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {meeting.invite_token && (
+              <button
+                type="button"
+                onClick={onCopyInvite}
+                title="Copy invite link so another user can join this live call"
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                {inviteCopied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                    Invite Copied
+                  </>
+                ) : (
+                  <>
+                    <Link2 className="h-3.5 w-3.5 text-emerald-400" />
+                    Copy Invite
+                  </>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onToggleKeepLive(!keepLiveOnExit)}
@@ -627,13 +777,21 @@ function ActiveCallStage({
         </div>
 
         {/* Docked Human Participant Tile(s) from Stream Video */}
-        <div className="h-40 flex items-center justify-center overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60">
+        <div
+          className={`flex items-center justify-center overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60 transition-all ${
+            participants.length > 1 ? "h-64 md:h-72" : "h-40"
+          }`}
+        >
           <SpeakerLayout participantsBarPosition="bottom" />
         </div>
 
         <div className="pt-1 flex items-center justify-center">
           <CallControls
-            onLeave={() => onLeave(keepLiveOnExit ? "keepLive" : "end")}
+            onLeave={() =>
+              onLeave(
+                keepLiveOnExit || participants.length > 1 ? "keepLive" : "end"
+              )
+            }
           />
         </div>
       </div>
@@ -695,18 +853,32 @@ function ActiveCallStage({
 
         <CardContent className="flex-1 flex flex-col justify-between p-4 overflow-hidden gap-3">
           <div className="flex-1 overflow-y-auto space-y-3 pr-1">
-            {turns.map((turn, idx) => (
-              <div
-                key={idx}
-                className={`rounded-lg px-3 py-2 text-xs leading-relaxed ${
-                  turn.role === "user"
-                    ? "bg-primary text-primary-foreground ml-6"
-                    : "bg-muted mr-6"
-                }`}
-              >
-                {turn.content}
-              </div>
-            ))}
+            {turns.map((turn, idx) => {
+              const speakerLabel =
+                turn.speakerName ||
+                (turn.role === "assistant" ? agentName : userName);
+              return (
+                <div
+                  key={turn.id ?? idx}
+                  className={`rounded-lg px-3 py-2 text-xs leading-relaxed ${
+                    turn.role === "user"
+                      ? "bg-primary text-primary-foreground ml-6"
+                      : "bg-muted mr-6"
+                  }`}
+                >
+                  <p
+                    className={`text-[10px] font-semibold mb-0.5 ${
+                      turn.role === "user"
+                        ? "text-primary-foreground/80"
+                        : "text-muted-foreground"
+                    }`}
+                  >
+                    {speakerLabel}
+                  </p>
+                  <p>{turn.content}</p>
+                </div>
+              );
+            })}
             {sending && (
               <div className="rounded-lg px-3 py-2 text-xs bg-muted mr-6 text-muted-foreground animate-pulse">
                 {agentName} is thinking...
@@ -762,8 +934,9 @@ export function VideoCallView({
   const [endingCall, setEndingCall] = useState(false);
   const [exitMode, setExitMode] = useState<"end" | "keepLive">("end");
   const [keepLiveOnExit, setKeepLiveOnExit] = useState(
-    meeting.status === "active"
+    meeting.status === "active" || userId !== meeting.user_id
   );
+  const [inviteCopied, setInviteCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const leftRef = useRef(false);
   const recordedTurnsRef = useRef<RecordedTurn[]>(initialTurns);
@@ -776,6 +949,21 @@ export function VideoCallView({
   const handleTurnsChange = useCallback((nextTurns: RecordedTurn[]) => {
     recordedTurnsRef.current = nextTurns;
   }, []);
+
+  const handleCopyInvite = useCallback(async () => {
+    if (typeof window === "undefined") return;
+    const url = `${window.location.origin}${buildMeetingInvitePath(
+      meeting.id,
+      meeting.invite_token
+    )}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setInviteCopied(true);
+      setTimeout(() => setInviteCopied(false), 2000);
+    } catch {
+      setError("Unable to copy invite link to clipboard.");
+    }
+  }, [meeting.id, meeting.invite_token]);
 
   const apiKey = process.env.NEXT_PUBLIC_STREAM_VIDEO_API_KEY;
   const agentName = meeting.agents?.name ?? "AI Agent";
@@ -922,17 +1110,40 @@ export function VideoCallView({
   }, [call, client, joined, meeting.id]);
 
   if (!joined || !client || !call) {
+    const lobbyParticipants =
+      meeting.participants && meeting.participants.length > 0
+        ? meeting.participants
+        : [
+            {
+              user_id: userId,
+              role: "host" as const,
+              joined_at: meeting.created_at,
+              full_name: userName,
+              email: null,
+              avatar_url: userAvatar ?? null,
+            },
+          ];
+
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
         <Card className="w-full max-w-lg bg-slate-900 border-slate-800 text-white">
           <CardHeader className="text-center space-y-3">
             <div className="mx-auto flex items-center justify-center -space-x-3">
-              <UserAvatar
-                name={userName}
-                avatarUrl={userAvatar}
-                className="h-14 w-14 border-2 border-slate-900"
-                textClassName="text-base"
-              />
+              {lobbyParticipants.map((participant) => {
+                const label =
+                  participant.full_name ||
+                  participant.email?.split("@")[0] ||
+                  "User";
+                return (
+                  <UserAvatar
+                    key={participant.user_id}
+                    name={label}
+                    avatarUrl={participant.avatar_url}
+                    className="h-14 w-14 border-2 border-slate-900"
+                    textClassName="text-base"
+                  />
+                );
+              })}
               <GeneratedAvatar
                 seed={agentName}
                 className="h-16 w-16 border-2 border-slate-900"
@@ -954,6 +1165,39 @@ export function VideoCallView({
                 {meeting.agents?.instructions}
               </p>
             </div>
+
+            {meeting.invite_token && (
+              <div className="flex items-center justify-between gap-3 rounded-lg bg-slate-950/60 border border-slate-800 p-3 text-xs">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="font-medium text-slate-100">
+                    Invite another person
+                  </p>
+                  <p className="text-slate-400">
+                    Share this link so another account can join the call and see
+                    this meeting on their dashboard.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="shrink-0 border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800"
+                  onClick={handleCopyInvite}
+                >
+                  {inviteCopied ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Link2 className="h-3.5 w-3.5 text-emerald-400" />
+                      Copy Link
+                    </>
+                  )}
+                </Button>
+              </div>
+            )}
 
             <label className="flex items-start gap-3 rounded-lg bg-slate-950/60 border border-slate-800 p-3 text-xs text-slate-300 cursor-pointer hover:border-emerald-500/40 transition-colors">
               <input
@@ -1012,10 +1256,14 @@ export function VideoCallView({
           <StreamCall call={call}>
             <ActiveCallStage
               meeting={meeting}
+              userId={userId}
+              userName={userName}
               initialTurns={initialTurns}
               endingCall={endingCall}
               exitMode={exitMode}
               keepLiveOnExit={keepLiveOnExit}
+              inviteCopied={inviteCopied}
+              onCopyInvite={handleCopyInvite}
               onToggleKeepLive={setKeepLiveOnExit}
               onTurnsChange={handleTurnsChange}
               onLeave={handleLeaveCall}
