@@ -3,11 +3,12 @@
 import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Eye, EyeOff, Loader2, MailCheck } from "lucide-react";
+import { Check, Circle, Eye, EyeOff, Loader2, MailCheck } from "lucide-react";
 import {
   resendConfirmationEmail,
   signupWithEmail,
 } from "@/modules/auth/actions";
+import { checkSignupPasswordStrength } from "@/modules/auth/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -18,8 +19,11 @@ function SignupContent() {
   const initialError = searchParams.get("error");
 
   const [error, setError] = useState<string | null>(initialError);
+  const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [pending, setPending] = useState(false);
+
+  const passwordStrength = checkSignupPasswordStrength(password);
 
   const [confirmationEmail, setConfirmationEmail] = useState<string | null>(
     null
@@ -29,6 +33,15 @@ function SignupContent() {
 
   async function handleSubmit(formData: FormData) {
     setError(null);
+    const submittedPassword = String(formData.get("password") ?? "");
+    const strengthCheck = checkSignupPasswordStrength(submittedPassword);
+    if (!strengthCheck.valid) {
+      setError(
+        strengthCheck.error ??
+          "Password does not meet the minimum security requirements."
+      );
+      return;
+    }
     setPending(true);
     try {
       const result = await signupWithEmail(formData);
@@ -177,7 +190,7 @@ function SignupContent() {
             id="fullName"
             name="fullName"
             type="text"
-            placeholder="Alex Rivera"
+            placeholder="Aarav Sharma"
             autoComplete="name"
             disabled={pending}
           />
@@ -188,7 +201,7 @@ function SignupContent() {
             id="email"
             name="email"
             type="email"
-            placeholder="you@example.com"
+            placeholder="aarav.sharma@example.in"
             autoComplete="email"
             required
             disabled={pending}
@@ -201,9 +214,11 @@ function SignupContent() {
               id="password"
               name="password"
               type={showPassword ? "text" : "password"}
-              placeholder="Minimum 6 characters"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Min. 8 chars (A-Z, a-z, 0-9, symbol)"
               autoComplete="new-password"
-              minLength={6}
+              minLength={8}
               required
               disabled={pending}
               className="pr-10"
@@ -221,6 +236,25 @@ function SignupContent() {
               )}
             </button>
           </div>
+          <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1 pt-1 text-[11px]">
+            {passwordStrength.rules.map((rule) => (
+              <li
+                key={rule.id}
+                className={`flex items-center gap-1.5 transition-colors ${
+                  rule.met
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : "text-muted-foreground"
+                }`}
+              >
+                {rule.met ? (
+                  <Check className="h-3 w-3 shrink-0" />
+                ) : (
+                  <Circle className="h-3 w-3 shrink-0 opacity-60" />
+                )}
+                <span>{rule.label}</span>
+              </li>
+            ))}
+          </ul>
         </div>
         <Button type="submit" size="lg" className="w-full" disabled={pending}>
           {pending ? (

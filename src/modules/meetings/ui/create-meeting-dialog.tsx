@@ -91,7 +91,7 @@ export function CreateMeetingDialog({
               <Label htmlFor="meeting-name">Meeting Title</Label>
               <Input
                 id="meeting-name"
-                placeholder="e.g. Series A Pitch Rehearsal"
+                placeholder="e.g. Bengaluru Fintech Pitch Review"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 required

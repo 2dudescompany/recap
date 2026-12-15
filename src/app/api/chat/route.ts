@@ -44,20 +44,25 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const [{ data: meeting, error }, { data: profile }] = await Promise.all([
-    supabase
-      .from("meetings")
-      .select(
-        "id, name, summary, status, started_at, transcript_url, agents!meetings_agent_id_fkey(id, name, instructions)"
-      )
-      .eq("id", body.meetingId)
-      .maybeSingle(),
-    supabase
-      .from("profiles")
-      .select("full_name, email")
-      .eq("id", user.id)
-      .maybeSingle(),
-  ]);
+  const [{ data: meeting, error }, { data: profile }, { data: participantRows }] =
+    await Promise.all([
+      supabase
+        .from("meetings")
+        .select(
+          "id, user_id, name, summary, status, started_at, transcript_url, agents!meetings_agent_id_fkey(id, name, instructions)"
+        )
+        .eq("id", body.meetingId)
+        .maybeSingle(),
+      supabase
+        .from("profiles")
+        .select("full_name, email")
+        .eq("id", user.id)
+        .maybeSingle(),
+      supabase
+        .from("meeting_participants")
+        .select("user_id")
+        .eq("meeting_id", body.meetingId),
+    ]);
 
   if (error || !meeting) {
     return NextResponse.json({ error: "Meeting not found" }, { status: 404 });
@@ -78,12 +83,51 @@ export async function POST(request: NextRequest) {
     profile?.full_name ||
     profile?.email ||
     user.email?.split("@")[0] ||
-    "You";
+    "User";
+
+  const participantIds = Array.from(
+    new Set([
+      user.id,
+      meeting.user_id as string,
+      ...((participantRows ?? []).map((p) => p.user_id as string)),
+    ])
+  );
+  const { data: participantProfiles } =
+    participantIds.length > 0
+      ? await supabase
+          .from("profiles")
+          .select("id, full_name, email")
+          .in("id", participantIds)
+      : { data: [] };
+
+  const participantNameMap = new Map<string, string>();
+  for (const p of participantProfiles ?? []) {
+    const label = p.full_name || p.email?.split("@")[0];
+    if (label) {
+      participantNameMap.set(p.id, label);
+    }
+  }
+  if (!participantNameMap.has(user.id)) {
+    participantNameMap.set(user.id, userName);
+  }
+  const allParticipantNames = Array.from(new Set(participantNameMap.values()));
 
   try {
-    const existingItems: TranscriptItem[] = meeting.transcript_url
+    const rawExistingItems: TranscriptItem[] = meeting.transcript_url
       ? await fetchTranscriptItems(meeting.transcript_url).catch(() => [])
       : [];
+    const existingItems: TranscriptItem[] = rawExistingItems.map((item) =>
+      item.speaker_id === agent.id || item.speaker_role === "agent"
+        ? { ...item, speaker_name: agent.name, speaker_role: "agent" }
+        : {
+            ...item,
+            speaker_name:
+              participantNameMap.get(item.speaker_id) ||
+              item.speaker_name ||
+              "Participant",
+            speaker_role: "user",
+          }
+    );
 
     const { summary: cleanSummary } = parseSummaryAndQuestions(meeting.summary);
     const transcriptContext =
@@ -93,7 +137,9 @@ export async function POST(request: NextRequest) {
 
     const combinedContext = [
       `Meeting Title: ${meeting.name}`,
-      `Participants: ${userName} (User) and ${agent.name} (AI Agent)`,
+      `Human Participants: ${allParticipantNames.join(", ")}`,
+      `AI Agent: ${agent.name}`,
+      `Current Speaker: ${userName}`,
       cleanSummary ? `Meeting Summary:\n${cleanSummary}` : "",
       transcriptContext ? `Call Transcript:\n${transcriptContext}` : "",
     ]
@@ -112,6 +158,8 @@ export async function POST(request: NextRequest) {
         : undefined,
       history: body.history ?? [],
       meetingSummary: combinedContext || null,
+      currentSpeakerName: userName,
+      participantNames: allParticipantNames,
     });
 
     const userText = (result.transcript ?? body.message ?? "").trim();

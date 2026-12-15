@@ -144,10 +144,13 @@ export function MeetingChat({
 
   const askAiMutation = useMutation({
     mutationFn: async (userMessage: string) => {
-      const history: AgentTurnMessage[] = messages.map(({ role, content }) => ({
-        role,
-        content,
-      }));
+      const history: AgentTurnMessage[] = messages.map(
+        ({ role, content, speakerName }) => ({
+          role,
+          content,
+          speakerName: speakerName ?? (role === "user" ? userName : agentName),
+        })
+      );
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -167,8 +170,18 @@ export function MeetingChat({
       const now = formatTimeLabel();
       setMessages((prev) => [
         ...prev,
-        { role: "user", content: userMessage, timestamp: now },
-        { role: "assistant", content: reply, timestamp: formatTimeLabel() },
+        {
+          role: "user",
+          content: userMessage,
+          speakerName: userName,
+          timestamp: now,
+        },
+        {
+          role: "assistant",
+          content: reply,
+          speakerName: agentName,
+          timestamp: formatTimeLabel(),
+        },
       ]);
       setPrompt("");
     },

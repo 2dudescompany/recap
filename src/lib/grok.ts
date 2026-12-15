@@ -10,6 +10,17 @@ export interface AiProviderConfig {
 export interface AgentTurnMessage {
   role: "user" | "assistant";
   content: string;
+  speakerName?: string;
+}
+
+function formatTurnContent(msg: AgentTurnMessage): string {
+  if (msg.role === "user" && msg.speakerName?.trim()) {
+    const trimmedSpeaker = msg.speakerName.trim();
+    if (!msg.content.startsWith(`[${trimmedSpeaker}]:`)) {
+      return `[${trimmedSpeaker}]: ${msg.content}`;
+    }
+  }
+  return msg.content;
 }
 
 export interface AudioTurnInput {
@@ -143,7 +154,7 @@ async function callGeminiGenerateContent(params: {
   const contents = [
     ...params.history.slice(-12).map((msg) => ({
       role: msg.role === "assistant" ? "model" : "user",
-      parts: [{ text: msg.content }],
+      parts: [{ text: formatTurnContent(msg) }],
     })),
     {
       role: "user",
@@ -231,7 +242,10 @@ export async function generateChatCompletion(params: {
     model: config.model,
     messages: [
       { role: "system", content: params.systemPrompt },
-      ...history.slice(-12),
+      ...history.slice(-12).map((msg) => ({
+        role: msg.role,
+        content: formatTurnContent(msg),
+      })),
       { role: "user", content: params.userMessage },
     ],
     temperature,
@@ -251,6 +265,8 @@ export async function generateAgentReply(params: {
   audio?: AudioTurnInput;
   history?: AgentTurnMessage[];
   meetingSummary?: string | null;
+  currentSpeakerName?: string;
+  participantNames?: string[];
 }): Promise<string> {
   const result = await generateAgentTurn(params);
   return result.reply;
@@ -267,6 +283,8 @@ export async function generateAgentTurn(params: {
   audio?: AudioTurnInput;
   history?: AgentTurnMessage[];
   meetingSummary?: string | null;
+  currentSpeakerName?: string;
+  participantNames?: string[];
 }): Promise<AgentReplyResult> {
   const {
     agentName,
@@ -275,15 +293,30 @@ export async function generateAgentTurn(params: {
     audio,
     history = [],
     meetingSummary,
+    currentSpeakerName,
+    participantNames = [],
   } = params;
+
+  const uniqueParticipants = Array.from(
+    new Set(participantNames.map((n) => n.trim()).filter(Boolean))
+  );
+  const multiUserHint =
+    uniqueParticipants.length > 1
+      ? `There are multiple human participants on this call: ${uniqueParticipants.join(", ")}. Each user turn is labeled with [Speaker Name]. Recognize them as distinct individuals, remember who said what, and address the current speaker (${currentSpeakerName || "the person speaking"}) by name when appropriate.`
+      : currentSpeakerName
+        ? `The human participant speaking right now is ${currentSpeakerName}.`
+        : "";
 
   const systemPrompt = [
     `You are "${agentName}", an interactive AI persona on the Recap AI video platform.`,
     `Follow these persona instructions strictly:\n${instructions}`,
+    multiUserHint,
     meetingSummary
-      ? `Context from the completed meeting summary:\n${meetingSummary}`
+      ? `Meeting context:\n${meetingSummary}`
       : "Keep responses natural, concise, and conversational as if speaking on a live video call. Avoid markdown asterisks unless needed.",
-  ].join("\n\n");
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
   if (audio) {
     const config = resolveAiConfig();
@@ -299,6 +332,10 @@ export async function generateAgentTurn(params: {
       );
     }
 
+    const speakerPrefix = currentSpeakerName
+      ? `This audio clip is spoken by participant "${currentSpeakerName}". `
+      : "";
+
     const rawJson = await callGeminiGenerateContent({
       apiKey: config.apiKey,
       model: config.model,
@@ -306,7 +343,7 @@ export async function generateAgentTurn(params: {
       history,
       audio,
       userMessage:
-        'Listen to the user audio clip. Respond strictly as JSON with two string fields: {"transcript": "exact words spoken by the user", "reply": "your in-character response"}. If the audio contains only silence or unintelligible background noise with no speech, return {"transcript": "", "reply": ""}.',
+        `${speakerPrefix}Listen to the user audio clip. Respond strictly as JSON with two string fields: {"transcript": "exact words spoken by the user", "reply": "your in-character response"}. If the audio contains only silence or unintelligible background noise with no speech, return {"transcript": "", "reply": ""}.`,
       temperature: 0.6,
       expectJson: true,
     });
@@ -328,9 +365,14 @@ export async function generateAgentTurn(params: {
     }
   }
 
+  const formattedUserMessage =
+    currentSpeakerName && userMessage
+      ? `[${currentSpeakerName}]: ${userMessage}`
+      : (userMessage ?? "");
+
   const reply = await generateChatCompletion({
     systemPrompt,
-    userMessage: userMessage ?? "",
+    userMessage: formattedUserMessage,
     history,
     temperature: 0.6,
   });

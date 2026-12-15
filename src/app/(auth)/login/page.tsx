@@ -76,7 +76,7 @@ function LoginContent() {
             id="email"
             name="email"
             type="email"
-            placeholder="you@example.com"
+            placeholder="aarav.sharma@example.in"
             autoComplete="email"
             required
             disabled={pending}

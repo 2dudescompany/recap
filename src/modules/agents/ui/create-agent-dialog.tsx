@@ -116,7 +116,7 @@ export function CreateAgentDialog({
             <Label htmlFor="agent-name">Agent Name</Label>
             <Input
               id="agent-name"
-              placeholder="e.g. Spanish Tutor"
+              placeholder="e.g. UPSC Interview Coach"
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
@@ -127,7 +127,7 @@ export function CreateAgentDialog({
             <Label htmlFor="agent-instructions">System Instructions</Label>
             <Textarea
               id="agent-instructions"
-              placeholder="Describe how this AI agent should behave, coach, or interview..."
+              placeholder="Describe how this AI agent should coach, interview, or assist (e.g. mock UPSC or campus placement interview)..."
               value={instructions}
               onChange={(e) => setInstructions(e.target.value)}
               rows={5}

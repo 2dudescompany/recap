@@ -187,11 +187,17 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ received: true });
       }
 
-      const { data: meeting } = await admin
-        .from("meetings")
-        .select("id, user_id, agent_id, summary, agents!meetings_agent_id_fkey(id, name, instructions)")
-        .eq("id", channelId)
-        .maybeSingle();
+      const [{ data: meeting }, { data: participantRows }] = await Promise.all([
+        admin
+          .from("meetings")
+          .select("id, user_id, agent_id, summary, agents!meetings_agent_id_fkey(id, name, instructions)")
+          .eq("id", channelId)
+          .maybeSingle(),
+        admin
+          .from("meeting_participants")
+          .select("user_id")
+          .eq("meeting_id", channelId),
+      ]);
 
       if (!meeting || senderId === meeting.agent_id) {
         return NextResponse.json({ received: true });
@@ -205,6 +211,29 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ received: true });
       }
 
+      const participantIds = Array.from(
+        new Set([
+          senderId,
+          meeting.user_id as string,
+          ...((participantRows ?? []).map((p) => p.user_id as string)),
+        ])
+      );
+      const { data: profiles } =
+        participantIds.length > 0
+          ? await admin
+              .from("profiles")
+              .select("id, full_name, email")
+              .in("id", participantIds)
+          : { data: [] };
+
+      const profileMap = new Map<string, string>();
+      for (const p of profiles ?? []) {
+        const label = p.full_name || p.email?.split("@")[0];
+        if (label) profileMap.set(p.id, label);
+      }
+      const currentSpeakerName = profileMap.get(senderId) || "Participant";
+      const participantNames = Array.from(new Set(profileMap.values()));
+
       const streamChat = getStreamChatServerClient();
       const channel = streamChat.channel("messaging", channelId);
       const messagesState = await channel.query({ messages: { limit: 10 } });
@@ -216,6 +245,12 @@ export async function POST(request: NextRequest) {
             | "assistant"
             | "user",
           content: msg.text ?? "",
+          speakerName:
+            msg.user?.id === agentRecord.id
+              ? agentRecord.name
+              : msg.user?.name ||
+                (msg.user?.id ? profileMap.get(msg.user.id) : undefined) ||
+                "Participant",
         }));
 
       const reply = await generateAgentReply({
@@ -224,6 +259,8 @@ export async function POST(request: NextRequest) {
         userMessage: text,
         history,
         meetingSummary: meeting.summary,
+        currentSpeakerName,
+        participantNames,
       });
 
       if (reply) {

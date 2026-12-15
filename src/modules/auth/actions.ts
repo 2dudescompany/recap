@@ -5,7 +5,10 @@ import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 import { createClient } from "@/utils/supabase/server";
 import { syncProfileOnAuth } from "@/modules/auth/profile-sync";
-import { sanitizeNextPath } from "@/modules/auth/utils";
+import {
+  checkSignupPasswordStrength,
+  sanitizeNextPath,
+} from "@/modules/auth/utils";
 
 export interface AuthActionResult {
   error?: string;
@@ -77,8 +80,13 @@ export async function signupWithEmail(
     return { error: "Email and password are required." };
   }
 
-  if (password.length < 6) {
-    return { error: "Password must be at least 6 characters." };
+  const passwordCheck = checkSignupPasswordStrength(password);
+  if (!passwordCheck.valid) {
+    return {
+      error:
+        passwordCheck.error ??
+        "Password does not meet the minimum security requirements.",
+    };
   }
 
   const supabase = await createClient();

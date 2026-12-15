@@ -225,9 +225,10 @@ function ActiveCallStage({
           body: JSON.stringify({
             meetingId: meeting.id,
             message: clean,
-            history: historySnapshot.map(({ role, content }) => ({
+            history: historySnapshot.map(({ role, content, speakerName }) => ({
               role,
               content,
+              speakerName,
             })),
           }),
         });
@@ -297,9 +298,10 @@ function ActiveCallStage({
             meetingId: meeting.id,
             audioBase64,
             audioMimeType,
-            history: historySnapshot.map(({ role, content }) => ({
+            history: historySnapshot.map(({ role, content, speakerName }) => ({
               role,
               content,
+              speakerName,
             })),
           }),
         });

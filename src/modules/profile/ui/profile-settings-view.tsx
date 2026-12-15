@@ -628,7 +628,7 @@ export function ProfileSettingsView({
                 id="displayName"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Your name"
+                placeholder="e.g. Priya Nair"
                 maxLength={80}
               />
             </div>
